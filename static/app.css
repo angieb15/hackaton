@@ -425,3 +425,6 @@ tr:hover td{background:#fafbfe}
 #stateRead .viewer{height:clamp(300px,calc(100vh - 430px),600px)}
 .imgwrap .band span{line-height:1.5;font-size:11px}
 .panel button.close{border:0!important;min-height:0!important;background:none!important;padding:0!important}
+
+.del{border:0;background:none;cursor:pointer;font-size:16px;opacity:.45;padding:4px 6px;border-radius:6px}
+.del:hover{opacity:1;background:var(--bad-soft)}

@@ -172,19 +172,33 @@
         </article>
       </div>
 
-      <div class="card decide-card">
-        <h3 id="resTitle">—</h3>
-        <div class="tip hidden" id="routeTip"></div>
-        <dl class="trail hidden" id="finalTrail"></dl>
+      <div class="retake-card card hidden" id="retakeCard">
+        <h3>📷 Photo retake needed</h3>
+        <p class="muted" id="retakeWhy">This scan is not compared and not used for training.</p>
         <div class="acts">
-          <button class="btn primary go hidden" id="resApprove">✓ Approve result — next scan</button>
-          <button class="btn primary go hidden" id="resSecond">Send to second reader — next scan</button>
-          <button class="btn primary go hidden" id="reopenBtn">↺ Undo — return it to the queue</button>
-          <button class="btn primary go hidden" id="nextBtn">Next scan →</button>
+          <button class="btn primary" id="nextBtn">Next scan →</button>
+          <button class="link" id="reopenBtn">↺ Marked by mistake? Return it to the queue</button>
         </div>
-        <div class="acts small-acts">
-          <button class="link hidden" id="resSecondAlt">Send to a second reader anyway</button>
-          <button class="link hidden" id="editBtn">✎ Correct my reading</button>
+      </div>
+
+      <div class="verdict card" id="verdictCard">
+        <h3>Was the computer's identification correct?</h3>
+        <div class="verdict-btns">
+          <button class="pill ok" data-verdict="correct">✓ Correct</button>
+          <button class="pill bad" data-verdict="incorrect">✗ Incorrect</button>
+          <button class="pill" data-verdict="inconclusive">Inconclusive</button>
+        </div>
+        <div class="verdict-row">
+          <label>Final diagnosis (used to train the model)
+            <select id="finalLabel"></select>
+          </label>
+          <label class="grow">Notes
+            <input id="notes" placeholder="Optional">
+          </label>
+        </div>
+        <div class="verdict-actions">
+          <button class="link" id="editBtn">✎ Correct my reading</button>
+          <button class="btn primary" id="saveVerdict" disabled>Save and go to next scan</button>
         </div>
       </div>
     </div>
@@ -204,20 +218,20 @@
           <option value="match">Match</option>
           <option value="mismatch">Mismatch</option>
           <option value="pending">Pending</option>
-          <option value="second">Second reader / expert</option>
           <option value="retake">Repeat test</option>
         </select>
         <a class="btn primary" href="/api/export.csv" id="exportBtn">
           <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
           Export report
         </a>
+        <button class="btn danger" id="deleteAllBtn" title="Delete every scan, image and record (the models are kept)">🗑 Delete all data</button>
         <a class="btn" href="/api/export-full.csv" id="exportFullBtn" title="Every technical field (confidence, reasons, model version…) - for analysis and training">Full data</a>
       </div>
     </div>
     <div class="table-scroll">
       <table>
         <thead><tr>
-          <th>Sheet · #</th><th>Time</th><th>First reader</th><th>Computer</th><th>Second reader</th><th>Final result</th><th>Status</th>
+          <th>Sheet · #</th><th>Time</th><th>Interpreter</th><th>Lab worker</th><th>Computer</th><th>Computer correct?</th><th>Final result</th><th>Status</th><th></th>
         </tr></thead>
         <tbody id="historyBody"></tbody>
       </table>
@@ -350,7 +364,7 @@
           <div class="sub hidden" id="uncBox">
             <fieldset><legend>Reason</legend>
               <div class="col">
-                <button data-why="edge"><b>Borderline finding</b><span>Goes to a second reader</span></button>
+                <button data-why="edge"><b>Borderline finding</b><span>Cannot decide between positive and negative</span></button>
                 <button data-why="bad"><b>Sample or photo not OK</b><span>Repeat test — the model answer is not shown</span></button>
               </div></fieldset>
             <fieldset class="hidden" id="issueSet"><legend>What is wrong?</legend>

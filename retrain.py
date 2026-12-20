@@ -55,7 +55,9 @@ def is_gold(scan_id: str) -> bool:
 
 def verified(rows):
     """Records usable for learning: interpreted, final diagnosis set, known class."""
-    return [r for r in rows if r.get("status") == "done" and r.get("final_label") in TRAINABLE]
+    # an inconclusive comparison is not a reliable answer - not used for training
+    return [r for r in rows if r.get("status") == "done" and r.get("final_label") in TRAINABLE
+            and r.get("verdict") != "inconclusive"]
 
 
 def evaluate(gm: GelModel | None, X, y) -> dict | None:

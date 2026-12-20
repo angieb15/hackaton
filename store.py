@@ -22,11 +22,6 @@ FIELDS = [
     # details of the reading: antibodies (e.g. "M-K;G-L"), IgD/IgE suspicion,
     # why "Unclear" (edge = borderline / bad = sample or photo not usable) and what is wrong
     "human_antibodies", "human_rare", "human_reason", "human_issue",
-    # why the scan needs a second reader (empty = first reader may approve)
-    "route",
-    # second reader (blind to the first reading and to the model) and expert
-    "second_operator", "second_label", "second_result", "second_at", "second_seconds",
-    "expert_operator", "expert_label", "expert_result", "expert_at",
     "ai_band",
     "human_seconds",
     # comparison + verdict

@@ -61,10 +61,6 @@ for d in (INBOX, IMAGES, ANNOT, ORIG, SHEETS):
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 store = Store(os.path.join(STORAGE, "records.csv"))
 models = ModelManager(DATA, store)      # active model + versions + retraining
-# records from earlier versions: a disagreement still waiting must go to a second reader
-for _r in store.all():
-    if _r["status"] == "answered" and not _r["route"] and _r["auto_match"] == "no":
-        store.update(_r["scan_id"], route="Disagreement with the model")
 app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
 
 # the page polls /api/queue and /api/stats every few seconds - keep them out of the terminal
@@ -257,13 +253,12 @@ def watch_inbox():
 # --------------------------------------------------------------------------- #
 # API
 # --------------------------------------------------------------------------- #
-BLIND = ("pending", "second", "expert")      # someone still has to read without hints
+BLIND = ("pending",)      # not read yet: the computer's answer stays hidden
 
 
 def public(r: dict) -> dict:
     """What the browser may see - blinding is enforced on the server, not only in the UI.
     * before the first reading: nothing but the image
-    * while a second reader / expert is due: the earlier readings and the model stay hidden
     * a scan sent for repeat test: the model answer is never shown"""
     st = r.get("status", "")
     out = {k: r.get(k, "") for k in ("scan_id", "sheet_id", "sheet_position", "sample_id",
@@ -272,10 +267,8 @@ def public(r: dict) -> dict:
         return out
     out.update({k: r.get(k, "") for k in (
         "operator", "human_detected", "human_label", "human_at", "human_result", "human_edited",
-        "human_first_label", "human_rare", "human_reason", "human_issue", "notes", "route",
-        "auto_match", "verdict", "final_label", "final_result", "reviewed_at",
-        "second_operator", "second_label", "second_result", "second_at",
-        "expert_operator", "expert_label", "expert_result", "expert_at")})
+        "human_first_label", "human_rare", "human_reason", "human_issue", "notes",
+        "auto_match", "verdict", "final_label", "final_result", "reviewed_at")})
     out["antibodies"] = [x.split("-") for x in r.get("human_antibodies", "").split(";") if x]
     out["human_first_text"] = text(r.get("human_first_label", ""))
     out["final_text"] = r.get("final_result") or text(r.get("final_label", ""))
@@ -320,9 +313,7 @@ def queue():
     for r in sorted((r for r in rows if r["status"] in BLIND),          # first readings first
                     key=lambda r: BLIND.index(r["status"])):
         p = public(r)
-        # a second reading must be done by someone else - say so, without showing the answer
-        p["mine"] = bool(me) and r["status"] != "pending" and me in (
-            r["operator"].strip().lower(), r["second_operator"].strip().lower())
+        p["mine"] = False
         pending.append(p)
     return jsonify(pending=pending, total=len(rows), model=bool(models.model),
                    model_version=models.active,
@@ -446,7 +437,7 @@ def sheet_resplit(sheet_id):
 
 
 # --------------------------------------------------------------------------- #
-# readings: first reader -> (approve | second reader) -> (expert)
+# readings: blind human reading -> comparison -> "was the computer correct?"
 # --------------------------------------------------------------------------- #
 HEAVY = {"G": "IgG", "A": "IgA", "M": "IgM"}
 LIGHT = {"K": "κ", "L": "λ"}
@@ -522,22 +513,6 @@ def describe(a):
     return t + (" · suspected IgD/IgE" if a["rare"] else "")
 
 
-def route_reasons(r, label, rare, edited):
-    """Why a second reader is needed. Empty list = first reader may approve."""
-    why = []
-    if label == "review":
-        why.append("Borderline finding")
-    if label == "biclonal":
-        why.append("More than one antibody (the model gives a single type)")
-    if rare:
-        why.append("Suspected IgD/IgE")
-    if label != r["ai_label"] and label not in ("review", "biclonal"):
-        why.append("Disagreement with the model")
-    if edited:
-        why.append("Reading corrected after seeing the model")
-    return why
-
-
 def _verdict(final, ai):
     return "" if final in ("retake", "review") else ("correct" if final == ai else "incorrect")
 
@@ -576,91 +551,53 @@ def human(scan_id):
         r = store.update(scan_id, **common, auto_match="", final_label="retake",
                          final_result=a["text"], reviewed_at=now(), status="retake")
         return jsonify(public(r))
-    why = route_reasons(r, a["label"], a["rare"], False)
     r = store.update(scan_id, **common, auto_match="yes" if a["label"] == r["ai_label"] else "no",
-                     route=" | ".join(why), status="answered")
+                     status="answered")
     return jsonify(public(r))
 
 
 @app.post("/api/scan/<scan_id>/edit-human")
 def edit_human(scan_id):
-    """Correct the first reading after the reveal. The first (blind) answer stays
-    recorded, and a corrected reading always goes to a second reader."""
+    """Correct the reading after the reveal. The first (blind) answer stays recorded."""
     r = store.get(scan_id)
-    if not r or r["status"] not in ("answered", "done") or r["second_label"]:
-        return jsonify(error="This reading can no longer be changed - a second reader already decided."), 409
+    if not r or r["status"] not in ("answered", "done"):
+        abort(400)
     d = request.get_json(force=True)
     a = parse_answer(d)
     if a["label"] == "retake":
         raise BadAnswer("A photo problem can only be marked before the comparison.")
     first = r["human_first_label"] or r["human_label"]
     edited = a["label"] != first
-    why = route_reasons(r, a["label"], a["rare"], edited)
     r = store.update(scan_id, human_detected={"neg": "no", "pos": "yes", "unc": "unclear"}[a["v"]],
                      human_label=a["label"], human_result=a["text"], human_first_label=first,
                      human_edited="yes" if edited else "", human_rare="yes" if a["rare"] else "",
                      human_antibodies=";".join(f"{h}-{l}" for h, l in a["antibodies"]),
                      human_reason=a["why"], human_issue="", notes=a["note"] or r["notes"],
                      auto_match="yes" if a["label"] == r["ai_label"] else "no",
-                     route=" | ".join(why), status="answered",
+                     status="answered",
                      final_label="", final_result="", verdict="", reviewed_at="")
     return jsonify(public(r))
 
 
-@app.post("/api/scan/<scan_id>/approve")
-def approve(scan_id):
-    """First reader and model agree: the reading becomes the result."""
+@app.post("/api/scan/<scan_id>/verdict")
+def verdict(scan_id):
+    """After the comparison: was the computer's identification correct?
+    correct / incorrect / inconclusive + final diagnosis + notes."""
     r = store.get(scan_id)
-    if not r or r["status"] != "answered":
-        abort(400)
-    if r["route"]:
-        return jsonify(error="This scan needs a second reader: " + r["route"]), 409
-    d = request.get_json(silent=True) or {}
-    r = store.update(scan_id, final_label=r["human_label"], final_result=r["human_result"],
-                     verdict=_verdict(r["human_label"], r["ai_label"]),
-                     notes=d.get("notes", r["notes"]), reviewed_at=now(), status="done")
-    models.maybe_autotrain()            # semi-automatic: trains a candidate, never activates it
-    return jsonify(public(r))
-
-
-@app.post("/api/scan/<scan_id>/to-second")
-def to_second(scan_id):
-    r = store.get(scan_id)
-    if not r or r["status"] != "answered":
-        abort(400)
-    d = request.get_json(silent=True) or {}
-    r = store.update(scan_id, route=r["route"] or "Sent by the first reader",
-                     notes=d.get("notes", r["notes"]), status="second")
-    return jsonify(public(r))
-
-
-@app.post("/api/scan/<scan_id>/second")
-def second(scan_id):
-    """Second reader (or expert): a different person, blind to the earlier
-    readings and to the model. Their answer is the result; a borderline second
-    reading goes to an expert."""
-    r = store.get(scan_id)
-    if not r or r["status"] not in ("second", "expert"):
+    if not r or r["status"] not in ("answered", "done"):
         abort(400)
     d = request.get_json(force=True)
-    name = _need_name(d)
-    earlier = {r["operator"].strip().lower(), r["second_operator"].strip().lower()} - {""}
-    if name.lower() in earlier:
-        return jsonify(error=f"{name} already read this scan - another person has to read it."), 409
-    a = parse_answer(d)
-    note = " / ".join(x for x in (r["notes"], a["note"]) if x)
-    if r["status"] == "second":
-        kw = dict(second_operator=name, second_label=a["label"], second_result=a["text"],
-                  second_at=now(), second_seconds=d.get("seconds", ""), notes=note)
-        if a["label"] == "review":
-            return jsonify(public(store.update(scan_id, **kw, status="expert")))
-    else:
-        kw = dict(expert_operator=name, expert_label=a["label"], expert_result=a["text"],
-                  expert_at=now(), notes=note)
-    r = store.update(scan_id, **kw, final_label=a["label"], final_result=a["text"],
-                     verdict=_verdict(a["label"], r["ai_label"]), reviewed_at=now(),
-                     status="retake" if a["label"] == "retake" else "done")
-    models.maybe_autotrain()
+    v = d.get("verdict")
+    if v not in ("correct", "incorrect", "inconclusive"):
+        raise BadAnswer("Choose Correct, Incorrect or Inconclusive.")
+    final = d.get("final_label") or r["human_label"]
+    if final not in LABEL_TEXT:
+        abort(400)
+    final_text = (r["human_result"] if final == r["human_label"]
+                  else r["computer_result"] if final == r["ai_label"] else computer_text(final))
+    r = store.update(scan_id, verdict=v, final_label=final, final_result=final_text,
+                     notes=d.get("notes", r["notes"]), reviewed_at=now(), status="done")
+    models.maybe_autotrain()            # semi-automatic: trains a candidate, never activates it
     return jsonify(public(r))
 
 
@@ -670,13 +607,63 @@ def reopen(scan_id):
     r = store.get(scan_id)
     if not r:
         abort(404)
-    if r["status"] != "retake" or r["second_label"]:
-        return jsonify(error="Only a scan the first reader marked for retake can be returned."), 409
-    clear = [k for k in r if k.startswith(("human_", "second_", "expert_"))] + [
-        "operator", "auto_match", "verdict", "final_label", "final_result", "notes",
-        "reviewed_at", "route"]
+    if r["status"] != "retake":
+        return jsonify(error="Only a scan marked for retake can be returned."), 409
+    clear = [k for k in r if k.startswith("human_")] + [
+        "operator", "auto_match", "verdict", "final_label", "final_result", "notes", "reviewed_at"]
     store.update(scan_id, **{k: "" for k in clear}, status="pending")
     return jsonify(public(store.get(scan_id)))
+
+
+# --------------------------------------------------------------------------- #
+# deleting data (one scan, or everything). Models are kept.
+# --------------------------------------------------------------------------- #
+def _drop_files(r):
+    for folder, fn in ((IMAGES, r["scan_id"] + ".png"), (ANNOT, r["scan_id"] + ".png")):
+        try:
+            os.remove(os.path.join(folder, fn))
+        except OSError:
+            pass
+    if not r["sheet_id"]:
+        for fn in os.listdir(ORIG):
+            if os.path.splitext(fn)[0] == r["scan_id"]:
+                os.remove(os.path.join(ORIG, fn))
+
+
+@app.post("/api/scan/<scan_id>/delete")
+def delete_scan(scan_id):
+    r = store.get(scan_id)
+    if not r:
+        abort(404)
+    store.remove([scan_id])
+    _drop_files(r)
+    # last sample of a sheet gone -> the sheet image goes too
+    if r["sheet_id"] and not any(x["sheet_id"] == r["sheet_id"] for x in store.all()):
+        for fn in os.listdir(SHEETS):
+            if fn.startswith(r["sheet_id"]) or fn.startswith("_" + r["sheet_id"]):
+                os.remove(os.path.join(SHEETS, fn))
+        for fn in os.listdir(ORIG):
+            if os.path.splitext(fn)[0] == r["sheet_id"]:
+                os.remove(os.path.join(ORIG, fn))
+    return jsonify(ok=True)
+
+
+@app.post("/api/data/delete-all")
+def delete_all():
+    """Every scan, image, sheet and record. The models (and their approvals) stay."""
+    d = request.get_json(force=True)
+    if d.get("confirm") != "DELETE":
+        return jsonify(error='Type DELETE to confirm.'), 400
+    store.remove([r["scan_id"] for r in store.all()])
+    for folder in (IMAGES, ANNOT, ORIG, SHEETS):
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder, exist_ok=True)
+    for fn in ("_report.csv",):
+        try:
+            os.remove(os.path.join(STORAGE, fn))
+        except OSError:
+            pass
+    return jsonify(ok=True)
 
 
 @app.get("/api/records")
@@ -695,7 +682,6 @@ def stats():
     return jsonify(total=len(store.all()), answered=n,
                    pending=sum(r["status"] == "pending" for r in store.all()),
                    retake=sum(r["status"] == "retake" for r in store.all()),
-                   second=sum(r["status"] in ("second", "expert") for r in store.all()),
                    match_rate=round(match / n, 3) if n else None,
                    correct_rate=round(ok / judged, 3) if judged else None,
                    avg_seconds=round(sum(secs) / len(secs), 1) if secs else None,
@@ -769,12 +755,9 @@ def model_settings():
 # --------------------------------------------------------------------------- #
 # export: a short, readable report for the lab + the full technical file
 # --------------------------------------------------------------------------- #
-REPORT_COLUMNS = ["Test set", "Sample", "Date & time", "First reader", "First reader result",
-                  "Computer result", "Second reader", "Second reader result", "Final result",
-                  "Status", "Notes"]
-STATUS_TEXT = {"pending": "Not read yet", "answered": "Awaiting approval",
-               "second": "Awaiting second reader", "expert": "Awaiting expert",
-               "done": "Final", "retake": "Repeat test"}
+REPORT_COLUMNS = ["Test set", "Sample", "Date & time", "Interpreter", "Lab worker result",
+                  "Computer result", "Computer correct?", "Final result", "Notes"]
+VERDICT_TEXT = {"correct": "Correct", "incorrect": "Incorrect", "inconclusive": "Inconclusive"}
 
 
 def report_rows():
@@ -786,26 +769,20 @@ def report_rows():
     out = []
     for r in rows:
         st = r["status"]
-        sample = f"{r['sheet_position']}/{per_sheet[r['sheet_id']]}" if r["sheet_id"] else r["sample_id"]
-        hidden = st in BLIND            # blinding also holds in the file
-        second = r["second_result"]
-        if r["expert_result"]:
-            second += f" → expert ({r['expert_operator']}): {r['expert_result']}"
+        read = st != "pending"
         out.append({
             "Test set": r["sheet_id"] or "—",
-            "Sample": sample,
+            "Sample": f"{r['sheet_position']}/{per_sheet[r['sheet_id']]}" if r["sheet_id"] else r["sample_id"],
             "Date & time": r["scanned_at"],
-            "First reader": "" if hidden else r["operator"],
-            "First reader result": "Hidden until final" if hidden and st != "pending"
-                                   else "" if st == "pending" else r["human_result"],
-            "Computer result": ("Hidden until read" if st == "pending" else "Hidden until final") if hidden
+            "Interpreter": r["operator"],
+            "Lab worker result": r["human_result"] if read else "Not read yet",
+            # blinding also holds in the file: no computer answer before the human read it
+            "Computer result": "Hidden until read" if not read
                                else "Not shown (repeat test)" if st == "retake"
                                else computer_text(r["ai_label"]),
-            "Second reader": "" if hidden else r["second_operator"],
-            "Second reader result": "" if hidden else second,
+            "Computer correct?": VERDICT_TEXT.get(r["verdict"], ""),
             "Final result": r["final_result"] if st in ("done", "retake") else "",
-            "Status": STATUS_TEXT.get(st, st),
-            "Notes": "" if hidden else r["notes"],
+            "Notes": r["notes"],
         })
     return out
 

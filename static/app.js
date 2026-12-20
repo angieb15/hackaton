@@ -4,15 +4,14 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 let LABELS = {};
 let queue = [];
 let current = null;        // scan on screen
-let mode = "first";        // first | second | expert | edit | result
+let mode = "first";        // first | edit | result
 let shownAt = 0;           // for measuring reading time
 const trail = [];          // scans finished in this session, for "← Previous scan"
 const sheetLine = (s) => s.sheet_id ? `Set ${s.sheet_id} · sample ${s.sheet_position} · ` : "";
 const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 // status -> [badge class, short text]
 const STATUS = {
-  pending: ["wait", "Open"], answered: ["mid", "To approve"], second: ["sec", "2nd reader"],
-  expert: ["sec", "Expert"], done: ["yes", "Final"], retake: ["retake", "Repeat"],
+  pending: ["wait", "Open"], answered: ["mid", "To confirm"], done: ["yes", "Done"], retake: ["retake", "Retake"],
 };
 const LOW_CONF = 0.9;      // below this the model's answer is flagged "low confidence"
 
@@ -71,7 +70,7 @@ async function refreshQueue() {
     $("#statEngine").textContent = q.model ? `model ${q.model_version}` : "rules";
     $("#tabDot").classList.toggle("hidden", !q.candidate_waiting);
     if (!current) {
-      const next = queue.find((x) => x.status === "pending") || queue.find((x) => !x.mine);
+      const next = queue[0];
       next ? openScan(next.scan_id) : show("stateEmpty");      // new scan opens by itself
     } else if (fresh.length && refreshQueue.ready) {
       toast(`New scan received: ${fresh[0].sample_id}`);
@@ -94,8 +93,7 @@ function renderQueue() {
   });
   const tag = (s) => s.status === "pending" ? "" : `<span class="badge sec">${STATUS[s.status][1]}</span>`;
   const item = (s) => `
-    <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""} ${s.mine ? "mine" : ""}"
-        title="${s.mine ? "You already read this scan — another person has to do the second reading" : ""}">
+    <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""}">
       <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)} ${tag(s)}</div>
       <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
     </li>`;
@@ -125,7 +123,6 @@ async function openScan(id) {
   renderStrip(s);
   renderQueue();
   if (s.status === "pending") startForm("first");
-  else if (s.status === "second" || s.status === "expert") startForm(s.status);
   else showResult(s);
 }
 
@@ -232,7 +229,7 @@ $("#humanImg").onclick = $("#aiImg").onclick = (e) => {
 };
 $("#lightbox").onclick = () => $("#lightbox").classList.toggle("hidden", true);
 
-/* ---------------- reading (first reader, second reader, expert, correction) ---------------- */
+/* ---------------- reading (blind reading, correction) ---------------- */
 let A;   // the reading being built
 const blank = () => ({ v: null, list: [], h: null, l: null, rare: false, why: null, issue: null });
 
@@ -244,16 +241,13 @@ function startForm(m, prefill) {
   closeChoose();
   const banner = $("#stageBanner");
   const txt = {
-    second: "<b>Second reading.</b> Read the gel on your own: the first reading and the model are hidden. It must be a different person from the first reader.",
-    expert: "<b>Expert reading.</b> The second reader also found this borderline. Your decision is the result.",
-    edit: "<b>Correcting your reading.</b> Your first answer stays recorded, and a corrected reading goes to a second reader.",
+    edit: "<b>Correcting your reading.</b> Your first (blind) answer stays recorded.",
   }[m];
   banner.innerHTML = txt || "";
   banner.classList.toggle("hidden", !txt);
   $("#retakeV").classList.toggle("hidden", m === "edit");
   $("#cancelWrap").classList.toggle("hidden", m !== "edit");
-  $("#lockBtn").textContent = { first: "Confirm and show the computer's result", second: "Save second reading",
-                                expert: "Save expert decision", edit: "Save corrected reading" }[m];
+  $("#lockBtn").textContent = m === "edit" ? "Save corrected reading" : "Confirm and show the computer's result";
   shownAt = Date.now();
   if (m === "edit") setTimeout(fit, 0);
 }
@@ -323,7 +317,7 @@ function renderForm() {
   const abs = allAbs();
   if (abs.length && abs.every(([h]) => h === "-") && !A.rare)
     tips.push("Light chain only: consider IgD and IgE testing, according to the lab procedure.");
-  if (abs.length > 1) tips.push("More than one antibody goes to a second reader — the model gives a single type.");
+  if (abs.length > 1) tips.push("The model gives a single type — it can only match one of these antibodies.");
   $("#posTip").innerHTML = tips.join("<br>");
   $("#posTip").classList.toggle("hidden", !tips.length);
   // unclear
@@ -370,18 +364,16 @@ async function submitReading() {
   if (missing() || !current) { if (A.v === "neg") toast(missing()); return; }
   if (mode !== "edit" && !requireOperator()) return;
   closeChoose();
-  const url = { first: "human", second: "second", expert: "second", edit: "edit-human" }[mode];
+  const url = mode === "edit" ? "edit-human" : "human";
   const s = await send(`/api/scan/${current.scan_id}/${url}`, answerBody());
   if (!s) return;
   if (mode !== "edit") trail.push(s.scan_id);
   queue = queue.filter((q) => q.scan_id !== s.scan_id);
   renderQueue();
-  if (s.status === "retake") { toast(`${s.sample_id}: repeat test`); return goNext(); }
-  if (s.status === "expert") { toast("Borderline again — sent to an expert"); return goNext(); }
+  if (s.status === "retake") { toast(`${s.sample_id}: marked for photo retake`); return goNext(); }
   current = s;
   showResult(s);
   renderStrip(s);
-  if (mode === "second" || mode === "expert") toast("Saved — this is the final result");
 }
 
 /* ---------------- result: agreement, model, next step ---------------- */
@@ -423,15 +415,6 @@ function showResult(s) {
     <dt>Time</dt><dd>${esc(s.human_at)}</dd>
     ${s.notes ? `<dt>Note</dt><dd>${esc(s.notes)}</dd>` : ""}`;
 
-  // title
-  let title;
-  const reasons0 = (s.route || "").split(" | ").filter(Boolean);
-  if (st === "retake") title = "Repeat test";
-  else if (st === "done") title = `Final result: ${s.final_result || s.final_text}`;
-  else if (reasons0.length) title = "A second reader is needed";
-  else title = "Approve the result?";
-  $("#resTitle").textContent = title;
-
   // cards
   $("#youLbl").textContent = "Human reading";
   $("#youRes").textContent = s.human_result || "—";
@@ -448,32 +431,22 @@ function showResult(s) {
       : `Confidence ${pct(conf)}`;
   }
 
-  // why a second reader is needed
-  const reasons = (s.route || "").split(" | ").filter(Boolean);
-  $("#routeTip").innerHTML = st === "answered" && reasons.length
-    ? `<b>Needs a second reader:</b> ${reasons.map(esc).join(" · ")}` : st === "retake"
-    ? "The sample or photo is not usable. It is not compared with the model and not used for training." : "";
-  hide("#routeTip", !$("#routeTip").innerHTML);
+  // retake: nothing to compare
+  const retake = st === "retake";
+  hide("#retakeCard", !retake);
+  hide("#verdictCard", retake);
+  if (retake) $("#retakeWhy").textContent = `${s.human_result}. Not compared and not used for training.`;
 
-  // who decided what (after the result is final)
-  const rows = [];
-  if (st === "done" || s.second_operator) {
-    rows.push(["First reader", `${esc(s.operator)} — ${esc(s.human_result)}`]);
-    if (hasModel) rows.push(["Model", esc(modelText(s.ai_label))]);
-    if (s.second_operator) rows.push(["Second reader", `${esc(s.second_operator)} — ${esc(s.second_result)}`]);
-    if (s.expert_operator) rows.push(["Expert", `${esc(s.expert_operator)} — ${esc(s.expert_result)}`]);
-  }
-  $("#finalTrail").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
-  hide("#finalTrail", !rows.length);
-
-  // actions: one primary button per screen
-  const canApprove = st === "answered" && !reasons.length;
-  hide("#resApprove", !canApprove);
-  hide("#resSecond", !(st === "answered" && reasons.length));
-  hide("#resSecondAlt", !canApprove);
-  hide("#reopenBtn", !(st === "retake" && !s.second_operator));
-  hide("#nextBtn", st === "answered" || (st === "retake" && !s.second_operator));
-  hide("#editBtn", !(["answered", "done"].includes(st) && !s.second_operator));
+  // "Was the computer's identification correct?" - as at the start
+  const sel = $("#finalLabel");
+  const opts = { ...LABELS };
+  delete opts.retake;
+  sel.innerHTML = Object.keys(opts).map((k) => `<option value="${k}">${esc(k === s.human_label ? s.human_result : modelText(k))}</option>`).join("");
+  sel.value = s.final_label || s.human_label;
+  $("#notes").value = s.notes || "";
+  verdictSel = s.verdict || (s.auto_match === "yes" ? "correct" : null);
+  markVerdict();
+  $("#saveVerdict").textContent = st === "done" ? "Save changes" : "Save and go to next scan";
 
   // model details
   hide("#whyModel", !hasModel);
@@ -487,19 +460,30 @@ function showResult(s) {
   }
 }
 
-$("#resApprove").onclick = async () => {
-  const s = await send(`/api/scan/${current.scan_id}/approve`);
-  if (s) { toast("Result approved and saved ✓"); goNext(); }
+let verdictSel = null;
+function markVerdict() {
+  $$(".pill").forEach((p) => p.classList.toggle("sel", p.dataset.verdict === verdictSel));
+  $("#saveVerdict").disabled = !verdictSel;
+}
+$$(".pill").forEach((p) => p.onclick = () => {
+  verdictSel = p.dataset.verdict;
+  if (verdictSel === "correct" && current && current.ai_label) $("#finalLabel").value = current.ai_label;
+  if (verdictSel === "incorrect" && current) $("#finalLabel").value = current.human_label;
+  markVerdict();
+});
+$("#saveVerdict").onclick = async () => {
+  const was = current.status;
+  const s = await send(`/api/scan/${current.scan_id}/verdict`,
+    { verdict: verdictSel, final_label: $("#finalLabel").value, notes: $("#notes").value });
+  if (!s) return;
+  toast(was === "done" ? "Changes saved ✓" : "Saved ✓");
+  if (!trail.includes(s.scan_id)) trail.push(s.scan_id);
+  goNext();
 };
-const toSecond = async () => {
-  const s = await send(`/api/scan/${current.scan_id}/to-second`);
-  if (s) { toast("Sent to a second reader — another person will read it blind"); goNext(); }
-};
-$("#resSecond").onclick = toSecond;
-$("#resSecondAlt").onclick = toSecond;
 $("#editBtn").onclick = () => {
   const s = current;
   const v = { no: "neg", yes: "pos", unclear: "unc" }[s.human_detected] || null;
+  if (v === "pos") toast("Choose Positive again to change the chains, or pick another answer");
   const list = (s.antibodies || []).map(([h, l]) => [h, l]);
   startForm("edit", { v, list, h: null, l: null, rare: s.human_rare === "yes", why: s.human_reason || null, issue: null });
 };
@@ -570,9 +554,9 @@ async function loadHistory() {
   const [rows, s] = await Promise.all([api("/api/records"), api("/api/stats")]);
   historyRows = rows;
   $("#kpis").innerHTML = [
-    ["Total scans", s.total, `${s.pending} not read · ${s.second || 0} at second reader · ${s.retake || 0} repeat`],
+    ["Total scans", s.total, `${s.pending} not read · ${s.retake || 0} retake needed`],
     ["Agreement reader ↔ model", pct(s.match_rate), `of ${s.answered} read · target 90%`],
-    ["Model matched the final result", pct(s.correct_rate), "after approval / second reading"],
+    ["Computer correct (judged)", pct(s.correct_rate), "as marked by the interpreter"],
     ["Average reading time", s.avg_seconds ? `${s.avg_seconds} s` : "–", "from image shown to answer"],
   ].map(([l, v, sub]) => `<div class="kpi"><div class="k-l">${l}</div><div class="k-v">${v}</div><div class="k-s">${sub}</div></div>`).join("");
   renderHistory();
@@ -580,31 +564,50 @@ async function loadHistory() {
 function renderHistory() {
   const q = $("#search").value.trim().toLowerCase(), f = $("#filter").value;
   const rows = historyRows.filter((r) =>
-    (!q || [r.sample_id, r.scan_id, r.operator, r.second_operator, r.sheet_id].join(" ").toLowerCase().includes(q)) &&
+    (!q || [r.sample_id, r.scan_id, r.operator, r.sheet_id].join(" ").toLowerCase().includes(q)) &&
     (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") ||
-     (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake") ||
-     (f === "second" && ["second", "expert"].includes(r.status))));
-  const hiddenTxt = '<span class="muted">Hidden until final</span>';
+     (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake")));
+  const vt = { correct: '<span class="badge yes">Correct</span>', incorrect: '<span class="badge no">Incorrect</span>',
+               inconclusive: '<span class="badge sec">Inconclusive</span>' };
   $("#historyBody").innerHTML = rows.map((r) => {
-    const blind = ["second", "expert"].includes(r.status);
     const [cls, txt] = STATUS[r.status] || ["", r.status];
-    const first = r.status === "pending" ? "—" : blind ? hiddenTxt
-      : `${esc(r.operator)}<div><bdi>${esc(r.human_result)}</bdi>${r.human_edited ? ' <span class="edited" title="Corrected after seeing the model">✎</span>' : ""}</div>`;
-    const model = r.status === "pending" ? "—" : blind ? hiddenTxt : r.status === "retake" ? '<span class="muted">Not shown</span>'
+    const read = r.status !== "pending";
+    const model = !read ? '<span class="muted">Hidden</span>' : r.status === "retake" ? '<span class="muted">Not shown</span>'
       : `<bdi>${esc(modelText(r.ai_label))}</bdi> <span class="muted">${pct(r.ai_confidence)}</span>`;
-    const second = r.second_operator ? `${esc(r.second_operator)}<div><bdi>${esc(r.second_result)}</bdi></div>` +
-      (r.expert_operator ? `<div class="muted small">Expert ${esc(r.expert_operator)}: ${esc(r.expert_result)}</div>` : "") : "—";
     return `<tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
       <td>${r.sheet_id ? `${esc(r.sheet_id)} · <b>${esc(r.sheet_position)}</b>` : `<b>${esc(r.sample_id)}</b>`}<div class="muted small">${esc(r.scan_id)}</div></td>
-      <td>${esc(r.scanned_at)}</td><td>${first}</td><td>${model}</td><td>${second}</td>
+      <td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
+      <td>${read ? `<bdi>${esc(r.human_result)}</bdi>${r.human_edited ? ' <span class="edited" title="Corrected after seeing the computer">✎</span>' : ""}` : "—"}</td>
+      <td>${model}</td><td>${vt[r.verdict] || "—"}</td>
       <td>${["done", "retake"].includes(r.status) ? `<b><bdi>${esc(r.final_text)}</bdi></b>` : "—"}</td>
       <td><span class="badge ${cls}">${txt}</span></td>
+      <td><button class="del" data-del-scan="${esc(r.scan_id)}" title="Delete this scan">🗑</button></td>
     </tr>`;
-  }).join("") || `<tr><td colspan="7" class="muted">No data yet</td></tr>`;
+  }).join("") || `<tr><td colspan="9" class="muted">No data yet</td></tr>`;
+  $$("[data-del-scan]").forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    const id = b.dataset.delScan;
+    if (!confirm(`Delete scan ${id}? Its image and record are removed for good.`)) return;
+    if (await send(`/api/scan/${id}/delete`)) {
+      toast(`Scan ${id} deleted`);
+      if (current && current.scan_id === id) current = null;
+      loadHistory(); refreshQueue();
+    }
+  });
   $$("#historyBody tr[data-id]").forEach((tr) => tr.onclick = () => {
     $$(".tab")[0].click(); openScan(tr.dataset.id);
   });
 }
+$("#deleteAllBtn").onclick = async () => {
+  const t = prompt("This deletes ALL scans, images, sheets and records (the models are kept).\nIt cannot be undone. Export first if you need the data.\n\nType DELETE to confirm:");
+  if (t === null) return;
+  if (t.trim() !== "DELETE") { toast("Not deleted — you need to type DELETE"); return; }
+  if (await send("/api/data/delete-all", { confirm: "DELETE" })) {
+    toast("All data deleted");
+    current = null; queue = []; trail.length = 0;
+    loadHistory(); refreshQueue();
+  }
+};
 $("#search").oninput = renderHistory;
 $("#filter").onchange = renderHistory;
 
