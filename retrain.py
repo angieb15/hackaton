@@ -41,6 +41,7 @@ GOLD_EVERY = 5               # 1 in 5 verified gels -> gold test set (20%)
 MIN_GOLD = 30                # below this the comparison is not statistically reliable
 DISAGREE_WEIGHT = 3.0        # extra weight for cases the computer got wrong
 DEFAULT_THRESHOLD = 200
+BASE_TRIGGER = "Original model shipped with the app"
 BASE_FEATURES = os.path.join(os.path.dirname(DEFAULT_MODEL), "base_features.npz")
 
 
@@ -95,10 +96,14 @@ class ModelManager:
     def _load_registry(self):
         if os.path.exists(self.reg_path):
             with open(self.reg_path, encoding="utf-8") as f:
-                return json.load(f)
+                reg = json.load(f)
+            for v in reg["versions"]:            # registries created by the Hebrew version
+                if v["version"] == "base" and v.get("trigger", "").startswith("המודל"):
+                    v["trigger"] = BASE_TRIGGER
+            return reg
         base = {"version": "base", "file": None, "status": "active", "created_at": now(),
                 "n_base": self._base_size(), "n_lab": 0, "lab_ids": [],
-                "trigger": "המודל המקורי שהגיע עם האפליקציה", "approved_by": "", "approved_at": "",
+                "trigger": BASE_TRIGGER, "approved_by": "", "approved_at": "",
                 "metrics": None, "notes": ""}
         reg = {"active": "base", "threshold": DEFAULT_THRESHOLD, "versions": [base]}
         self._save(reg)
@@ -164,12 +169,12 @@ class ModelManager:
         """Called after every verdict: start training by itself when enough new data."""
         c = self.counts()
         if c["new"] >= self.reg["threshold"] and not self.state["running"] and not self.pending_candidate():
-            self.start_training(trigger=f"אוטומטי: הצטברו {c['new']} ג׳לים מאומתים חדשים")
+            self.start_training(trigger=f"Automatic: {c['new']} new verified gels")
 
-    def start_training(self, trigger="ידני"):
+    def start_training(self, trigger="Manual"):
         if self.state["running"]:
             return False
-        self.state = {"running": True, "stage": "מתחיל", "progress": 0.0, "error": "", "trigger": trigger}
+        self.state = {"running": True, "stage": "Starting", "progress": 0.0, "error": "", "trigger": trigger}
         threading.Thread(target=self._train, args=(trigger,), daemon=True).start()
         return True
 
@@ -179,7 +184,7 @@ class ModelManager:
             gold_rows = [r for r in v if is_gold(r["scan_id"])]
             train_rows = [r for r in v if not is_gold(r["scan_id"])]
 
-            self.state["stage"] = "מחלץ מאפיינים מג׳לי המעבדה"
+            self.state["stage"] = "Extracting features from lab gels"
             Xl, train_rows = self._features(train_rows, 0.0, 0.5)
             Xg, gold_rows = self._features(gold_rows, 0.5, 0.65)
             yl = np.array([r["final_label"] for r in train_rows])
@@ -195,18 +200,18 @@ class ModelManager:
             if len(yl):
                 parts_X.append(Xl); parts_y.append(yl); parts_w.append(wl)
             if not parts_X:
-                raise RuntimeError("אין נתונים לאימון")
+                raise RuntimeError("No training data")
             X, y, w = np.concatenate(parts_X), np.concatenate(parts_y), np.concatenate(parts_w)
             if len(set(y)) < 2:
-                raise RuntimeError("צריך לפחות שני סוגי אבחנות כדי לאמן")
+                raise RuntimeError("At least two diagnosis types are needed to train")
 
-            self.state.update(stage="מאמן מודל חדש", progress=0.7)
+            self.state.update(stage="Training new model", progress=0.7)
             clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08,
                                                  class_weight="balanced", random_state=0)
             clf.fit(X, y, sample_weight=w)
             cand = GelModel(clf, sorted(set(map(str, y))))
 
-            self.state.update(stage="משווה מול המודל הפעיל על סט הבדיקה הקבוע", progress=0.9)
+            self.state.update(stage="Comparing with the active model on the fixed test set", progress=0.9)
             m_new, m_old = evaluate(cand, Xg, yg), evaluate(self.model, Xg, yg)
 
             with self.lock:
@@ -227,33 +232,33 @@ class ModelManager:
                     "approved_by": "", "approved_at": "", "notes": "",
                 })
                 self._save()
-            self.state.update(running=False, stage="הסתיים", progress=1.0)
+            self.state.update(running=False, stage="Done", progress=1.0)
         except Exception as e:                                       # report in the UI
-            self.state.update(running=False, stage="נכשל", error=str(e))
+            self.state.update(running=False, stage="Failed", error=str(e))
 
     @staticmethod
     def _recommend(new, old):
         if new is None:
             return {"ok": False, "level": "warn",
-                    "text": "אין עדיין ג׳לים בסט הבדיקה הקבוע, ולכן אי אפשר לוודא שהמודל החדש טוב יותר."}
+                    "text": "The fixed test set has no gels yet, so the new model cannot be verified to be better."}
         small = new["n"] < MIN_GOLD
         if old is None:
             return {"ok": not small, "level": "warn" if small else "ok",
-                    "text": "אין מודל פעיל להשוואה."}
+                    "text": "No active model to compare with."}
         better = new["accuracy"] >= old["accuracy"]
         safer = new["missed_positive"] <= old["missed_positive"]
         if better and safer:
-            text = (f"מומלץ לאשר: דיוק {new['accuracy']:.0%} לעומת {old['accuracy']:.0%}, "
-                    f"פספוסים {new['missed_positive']} לעומת {old['missed_positive']}.")
+            text = (f"Recommended to approve: accuracy {new['accuracy']:.0%} vs {old['accuracy']:.0%}, "
+                    f"missed bands {new['missed_positive']} vs {old['missed_positive']}.")
             if small:
-                text += f" שימו לב: סט הבדיקה קטן ({new['n']} ג׳לים, מומלץ לפחות {MIN_GOLD})."
+                text += f" Note: the test set is small ({new['n']} gels, at least {MIN_GOLD} recommended)."
             return {"ok": True, "level": "warn" if small else "ok", "text": text}
         why = []
         if not better:
-            why.append(f"הדיוק ירד ({new['accuracy']:.0%} לעומת {old['accuracy']:.0%})")
+            why.append(f"accuracy dropped ({new['accuracy']:.0%} vs {old['accuracy']:.0%})")
         if not safer:
-            why.append(f"יותר פספוסים של פסים מונוקלונליים ({new['missed_positive']} לעומת {old['missed_positive']})")
-        return {"ok": False, "level": "bad", "text": "לא מומלץ לאשר: " + ", ".join(why) + "."}
+            why.append(f"more missed monoclonal bands ({new['missed_positive']} vs {old['missed_positive']})")
+        return {"ok": False, "level": "bad", "text": "Not recommended: " + ", ".join(why) + "."}
 
     # ------------------------------------------------------------ approval
     def approve(self, version, name, note=""):
@@ -261,10 +266,10 @@ class ModelManager:
         with self.lock:
             info = self._version(version)
             if not info or info["status"] in ("rejected", "superseded"):
-                raise ValueError("גרסה לא זמינה")
+                raise ValueError("Version not available")
             gm = self._load(version)
             if gm is None:
-                raise ValueError("לא ניתן לטעון את קובץ המודל")
+                raise ValueError("Could not load the model file")
             for x in self.reg["versions"]:
                 if x["status"] == "active":
                     x["status"] = "retired"
@@ -278,7 +283,7 @@ class ModelManager:
         with self.lock:
             info = self._version(version)
             if not info or info["status"] != "candidate":
-                raise ValueError("אין מודל מועמד כזה")
+                raise ValueError("No such candidate model")
             info.update(status="rejected", approved_by=name, approved_at=now(), notes=reason)
             self._save()
         return info

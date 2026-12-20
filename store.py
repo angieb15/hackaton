@@ -23,11 +23,11 @@ FIELDS = [
 
 # label -> display text
 LABEL_TEXT = {
-    "negative": "לא זוהה חלבון מונוקלונלי",
+    "negative": "No monoclonal protein",
     "G-K": "IgG κ", "G-L": "IgG λ", "A-K": "IgA κ", "A-L": "IgA λ",
     "M-K": "IgM κ", "M-L": "IgM λ",
-    "free-K": "שרשרת קלה κ חופשית", "free-L": "שרשרת קלה λ חופשית",
-    "biclonal": "ביקלונלי", "review": "לבדיקה נוספת", "other": "אחר",
+    "free-K": "Free κ light chain", "free-L": "Free λ light chain",
+    "biclonal": "Biclonal", "review": "Needs further review", "other": "Other",
 }
 
 

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="he" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Second Look · עמדת פענוח</title>
+<title>Second Look · Interpretation Station</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -14,29 +14,29 @@
     </div>
     <div>
       <div class="brand-name">Second Look</div>
-      <div class="brand-sub">עמדת פענוח אימונופיקסציה</div>
+      <div class="brand-sub">Immunofixation interpretation station</div>
     </div>
   </div>
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-view="read" role="tab">פענוח</button>
-    <button class="tab" data-view="history" role="tab">היסטוריה ונתונים</button>
-    <button class="tab" data-view="model" role="tab">עדכון מודל <span class="tab-dot hidden" id="tabDot" title="מודל חדש ממתין לאישור"></span></button>
+    <button class="tab active" data-view="read" role="tab">Interpret</button>
+    <button class="tab" data-view="history" role="tab">History &amp; data</button>
+    <button class="tab" data-view="model" role="tab">Model updates <span class="tab-dot hidden" id="tabDot" title="A new model is awaiting approval"></span></button>
   </nav>
   <div class="top-actions">
-    <div class="chip" id="chipPending" title="סריקות שממתינות לפענוח"><span class="dot"></span><b id="statPending">0</b> ממתינות</div>
-    <div class="chip" id="chipMatch" title="שיעור התאמה בין המפענח למחשב">התאמה <b id="statMatch">–</b></div>
-    <div class="chip subtle" id="chipEngine">מנוע: <b id="statEngine">–</b></div>
+    <div class="chip" id="chipPending" title="Scans waiting to be interpreted"><span class="dot"></span><b id="statPending">0</b> pending</div>
+    <div class="chip" id="chipMatch" title="Agreement between interpreter and computer">Agreement <b id="statMatch">–</b></div>
+    <div class="chip subtle" id="chipEngine">Engine: <b id="statEngine">–</b></div>
     <label class="operator">
-      <span>מפענח/ת</span>
-      <input id="operator" placeholder="שם / מס׳ עובד" autocomplete="off">
+      <span>Interpreter</span>
+      <input id="operator" placeholder="Name / staff ID" autocomplete="off">
     </label>
-    <button class="btn ghost" id="inboxBtn" title="פתיחת התיקייה שאליה המכשיר שומר סריקות">
+    <button class="btn ghost" id="inboxBtn" title="Open the folder the scanner saves to">
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
-      תיקיית סריקות
+      Scans folder
     </button>
     <label class="btn ghost" id="uploadBtn">
       <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
-      העלאת סריקה
+      Upload scan
       <input type="file" id="fileInput" accept="image/*,.tif,.tiff" multiple hidden>
     </label>
   </div>
@@ -46,11 +46,11 @@
 <main id="view-read" class="view">
   <aside class="queue">
     <div class="queue-head">
-      <h2>תור סריקות</h2>
+      <h2>Scan queue</h2>
       <span class="muted" id="queueCount"></span>
     </div>
     <ol id="queueList" class="queue-list"></ol>
-    <div class="queue-empty muted" id="queueEmpty">אין סריקות ממתינות</div>
+    <div class="queue-empty muted" id="queueEmpty">No scans waiting</div>
   </aside>
 
   <section class="stage">
@@ -58,8 +58,8 @@
     <div id="stateEmpty" class="state empty-state">
       <div class="drop" id="dropZone">
         <svg viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="4"/><path d="M14 30l7-8 6 6 4-4 5 6"/><circle cx="32" cy="18" r="3"/></svg>
-        <h3>ממתין לסריקה</h3>
-        <p>סריקה חדשה תופיע כאן אוטומטית ברגע שהמכשיר שומר אותה בתיקיית <code>inbox</code>.<br>אפשר גם לגרור תמונה לכאן או ללחוץ "העלאת סריקה".</p>
+        <h3>Waiting for a scan</h3>
+        <p>A new scan appears here automatically as soon as the scanner saves it to the <code>inbox</code> folder.<br>You can also drag an image here or click "Upload scan".</p>
       </div>
     </div>
 
@@ -67,36 +67,36 @@
     <div id="stateRead" class="state hidden">
       <div class="stage-head">
         <div>
-          <div class="eyebrow">סריקה <span id="scanId"></span></div>
+          <div class="eyebrow">Scan <span id="scanId"></span></div>
           <h1 id="sampleId">—</h1>
           <div class="muted small" id="scanTime"></div>
         </div>
         <div class="blind-note">
           <svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 5.1A10 10 0 0112 5c5 0 9 4.5 10 7-.4 1-1.2 2.3-2.4 3.5M6.2 6.2C4.2 7.6 2.7 9.6 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.2"/></svg>
-          הזיהוי של המחשב כבר נשמר, ויוצג רק אחרי שתזינו את הפענוח שלכם
+          The computer's result is already saved and will be shown only after you enter your reading
         </div>
       </div>
 
       <div class="viewer-wrap">
-        <div class="viewer" id="viewer" tabindex="0" aria-label="תמונת הג׳ל. גלגלת לזום, גרירה להזזה">
-          <img id="gelImg" alt="תמונת הג׳ל" draggable="false">
+        <div class="viewer" id="viewer" tabindex="0" aria-label="Gel image. Scroll to zoom, drag to pan">
+          <img id="gelImg" alt="Gel image" draggable="false">
           <div class="guide" id="guide"></div>
           <div class="zoom-badge" id="zoomBadge">100%</div>
         </div>
         <div class="toolbar">
           <div class="tgroup">
-            <button class="icon" id="zoomIn" title="זום אין (+)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg></button>
-            <button class="icon" id="zoomOut" title="זום אאוט (−)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button>
-            <button class="icon" id="zoomFit" title="התאמה למסך (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+            <button class="icon" id="zoomIn" title="Zoom in (+)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg></button>
+            <button class="icon" id="zoomOut" title="Zoom out (−)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button>
+            <button class="icon" id="zoomFit" title="Fit to screen (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
           </div>
           <div class="tgroup sliders">
-            <label>ניגודיות <input type="range" id="contrast" min="50" max="300" value="100"></label>
-            <label>בהירות <input type="range" id="brightness" min="50" max="160" value="100"></label>
+            <label>Contrast <input type="range" id="contrast" min="50" max="300" value="100"></label>
+            <label>Brightness <input type="range" id="brightness" min="50" max="160" value="100"></label>
           </div>
           <div class="tgroup">
-            <label class="toggle"><input type="checkbox" id="guideToggle" checked> קו יישור אופקי</label>
-            <label class="toggle"><input type="checkbox" id="invertToggle"> היפוך צבעים</label>
-            <button class="link" id="resetFilters">איפוס</button>
+            <label class="toggle"><input type="checkbox" id="guideToggle" checked> Horizontal guide line</label>
+            <label class="toggle"><input type="checkbox" id="invertToggle"> Invert colours</label>
+            <button class="link" id="resetFilters">Reset</button>
           </div>
         </div>
       </div>
@@ -104,21 +104,21 @@
       <div class="decide">
         <button class="big yes" id="btnYes">
           <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>
-          <span><b>מזהה</b><small>קיים פס מונוקלונלי</small></span>
+          <span><b>Detected</b><small>A monoclonal band is present</small></span>
         </button>
         <button class="big no" id="btnNo">
           <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-          <span><b>לא מזהה</b><small>מריחה פוליקלונלית בלבד</small></span>
+          <span><b>Not detected</b><small>Polyclonal smear only</small></span>
         </button>
       </div>
-      <div class="decide-sub"><button class="link" id="btnUnclear">לא חד-משמעי — להעביר לבדיקה נוספת</button></div>
+      <div class="decide-sub"><button class="link" id="btnUnclear">Unclear — send for further review</button></div>
     </div>
 
     <!-- compare state -->
     <div id="stateCompare" class="state hidden">
       <div class="stage-head">
         <div>
-          <div class="eyebrow">השוואה · סריקה <span id="cmpScanId"></span></div>
+          <div class="eyebrow">Comparison · scan <span id="cmpScanId"></span></div>
           <h1 id="cmpSample">—</h1>
         </div>
         <div id="matchBadge" class="match-badge"></div>
@@ -126,39 +126,39 @@
 
       <div class="compare">
         <article class="side human">
-          <div class="side-head"><span class="tag">צד שמאל</span><h3>הזיהוי הידני</h3></div>
+          <div class="side-head"><span class="tag">Left</span><h3>Human reading</h3></div>
           <div class="result" id="humanResult"></div>
           <dl class="meta" id="humanMeta"></dl>
-          <div class="thumb"><img id="humanImg" alt="הסריקה המקורית"></div>
+          <div class="thumb"><img id="humanImg" alt="Original scan"></div>
         </article>
         <div class="vs" aria-hidden="true">VS</div>
         <article class="side ai">
-          <div class="side-head"><span class="tag">צד ימין</span><h3>הזיהוי של המחשב</h3></div>
+          <div class="side-head"><span class="tag">Right</span><h3>Computer result</h3></div>
           <div class="result" id="aiResult"></div>
           <div class="conf"><div class="conf-bar"><i id="confFill"></i></div><span id="confText"></span></div>
           <dl class="meta" id="aiMeta"></dl>
           <ul class="reasons" id="aiReasons"></ul>
-          <div class="thumb"><img id="aiImg" alt="הסריקה עם סימון הפסים שזוהו"></div>
+          <div class="thumb"><img id="aiImg" alt="Scan with detected bands marked"></div>
         </article>
       </div>
 
       <div class="verdict card">
-        <h3>האם זיהוי המחשב צלח?</h3>
+        <h3>Was the computer's identification correct?</h3>
         <div class="verdict-btns">
-          <button class="pill ok" data-verdict="correct">✓ הזיהוי נכון</button>
-          <button class="pill bad" data-verdict="incorrect">✗ הזיהוי שגוי</button>
-          <button class="pill" data-verdict="unsure">לא בטוח/ה</button>
+          <button class="pill ok" data-verdict="correct">✓ Correct</button>
+          <button class="pill bad" data-verdict="incorrect">✗ Incorrect</button>
+          <button class="pill" data-verdict="unsure">Not sure</button>
         </div>
         <div class="verdict-row">
-          <label>האבחנה הסופית (משמשת לאימון המודל)
+          <label>Final diagnosis (used to train the model)
             <select id="finalLabel"></select>
           </label>
-          <label class="grow">הערות
-            <input id="notes" placeholder="אופציונלי">
+          <label class="grow">Notes
+            <input id="notes" placeholder="Optional">
           </label>
         </div>
         <div class="verdict-actions">
-          <button class="btn primary" id="saveVerdict" disabled>שמירה ומעבר לסריקה הבאה</button>
+          <button class="btn primary" id="saveVerdict" disabled>Save and go to next scan</button>
         </div>
       </div>
     </div>
@@ -170,26 +170,26 @@
   <section class="kpis" id="kpis"></section>
   <section class="card table-card">
     <div class="table-head">
-      <h2>כל הסריקות</h2>
+      <h2>All scans</h2>
       <div class="table-tools">
-        <input id="search" placeholder="חיפוש לפי מזהה דגימה / מפענח">
+        <input id="search" placeholder="Search by sample ID / interpreter">
         <select id="filter">
-          <option value="">הכול</option>
-          <option value="match">התאמה</option>
-          <option value="mismatch">אי-התאמה</option>
-          <option value="pending">ממתינות</option>
+          <option value="">All</option>
+          <option value="match">Match</option>
+          <option value="mismatch">Mismatch</option>
+          <option value="pending">Pending</option>
         </select>
         <a class="btn primary" href="/api/export.csv" id="exportBtn">
           <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
-          ייצוא CSV
+          Export CSV
         </a>
       </div>
     </div>
     <div class="table-scroll">
       <table>
         <thead><tr>
-          <th>סריקה</th><th>דגימה</th><th>זמן</th><th>מפענח</th>
-          <th>זיהוי ידני</th><th>זיהוי מחשב</th><th>ביטחון</th><th>התאמה</th><th>שיפוט</th><th>אבחנה סופית</th>
+          <th>Scan</th><th>Sample</th><th>Time</th><th>Interpreter</th>
+          <th>Human</th><th>Computer</th><th>Confidence</th><th>Agreement</th><th>Verdict</th><th>Final diagnosis</th>
         </tr></thead>
         <tbody id="historyBody"></tbody>
       </table>
@@ -202,33 +202,33 @@
   <div class="model-wrap">
     <div class="model-top">
       <div>
-        <h1>עדכון מודל מבוקר</h1>
-        <p class="muted">המערכת לומדת מהג׳לים שאומתו במעבדה. האימון אוטומטי, אבל מודל חדש מופעל רק אחרי אישור של מנהל/ת המעבדה.</p>
+        <h1>Controlled model updates</h1>
+        <p class="muted">The system learns from gels verified in the lab. Training is automatic, but a new model goes live only after the lab manager approves it.</p>
       </div>
       <label class="mgr">
-        <span>מנהל/ת מעבדה (לאישורים)</span>
-        <input id="mgrName" placeholder="שם מלא" autocomplete="off">
+        <span>Lab manager (for approvals)</span>
+        <input id="mgrName" placeholder="Full name" autocomplete="off">
       </label>
     </div>
 
     <section class="mcards">
       <article class="card mcard">
-        <div class="k-l">המודל הפעיל</div>
+        <div class="k-l">Active model</div>
         <div class="big-ver" id="activeVer">—</div>
         <div class="small muted" id="activeMeta"></div>
       </article>
       <article class="card mcard">
-        <div class="k-l">ג׳לים מאומתים חדשים מאז האימון האחרון</div>
+        <div class="k-l">New verified gels since last training</div>
         <div class="big-ver"><span id="newCount">0</span><span class="of"> / <span id="thrCount">200</span></span></div>
         <div class="pbar"><i id="newBar"></i></div>
-        <div class="small muted">כשמגיעים לסף, המערכת מאמנת מודל מועמד <b>לבד</b> ומחכה לאישור.</div>
+        <div class="small muted">At the threshold, the system trains a candidate model <b>by itself</b> and waits for approval.</div>
         <div class="row-actions">
-          <button class="btn" id="trainNow">אימון מודל מועמד עכשיו</button>
-          <label class="thr">סף <input type="number" id="thrInput" min="10" step="10"> <button class="link" id="thrSave">שמירה</button></label>
+          <button class="btn" id="trainNow">Train candidate now</button>
+          <label class="thr">Threshold <input type="number" id="thrInput" min="10" step="10"> <button class="link" id="thrSave">Save</button></label>
         </div>
       </article>
       <article class="card mcard">
-        <div class="k-l">נתוני הלמידה מהמעבדה</div>
+        <div class="k-l">Lab learning data</div>
         <dl class="meta" id="dataMeta"></dl>
         <div class="gold-warn hidden" id="goldWarn"></div>
       </article>
@@ -237,7 +237,7 @@
     <section class="card training hidden" id="trainingBox">
       <div class="spinner"></div>
       <div class="grow">
-        <b>מאמן מודל מועמד…</b> <span class="muted" id="trainStage"></span>
+        <b>Training candidate model…</b> <span class="muted" id="trainStage"></span>
         <div class="pbar"><i id="trainBar"></i></div>
       </div>
     </section>
@@ -246,50 +246,50 @@
     <section class="card candidate hidden" id="candBox">
       <div class="cand-head">
         <div>
-          <div class="eyebrow">ממתין לאישור</div>
-          <h2>מודל מועמד <span id="candVer"></span></h2>
+          <div class="eyebrow">Awaiting approval</div>
+          <h2>Candidate model <span id="candVer"></span></h2>
           <div class="small muted" id="candMeta"></div>
         </div>
         <div class="banner" id="candRec"></div>
       </div>
       <div class="cmp-grid">
         <table class="cmp">
-          <thead><tr><th>מדד על סט הבדיקה הקבוע</th><th>פעיל (<span id="oldVerLbl"></span>)</th><th>מועמד (<span id="newVerLbl"></span>)</th><th></th></tr></thead>
+          <thead><tr><th>Metric on the fixed test set</th><th>Active (<span id="oldVerLbl"></span>)</th><th>Candidate (<span id="newVerLbl"></span>)</th><th></th></tr></thead>
           <tbody id="cmpBody"></tbody>
         </table>
         <div>
-          <h4 class="mini-h">זיהוי לפי סוג (recall)</h4>
-          <table class="cmp small-t"><thead><tr><th>אבחנה</th><th>n</th><th>פעיל</th><th>מועמד</th></tr></thead><tbody id="classBody"></tbody></table>
+          <h4 class="mini-h">Recall by diagnosis</h4>
+          <table class="cmp small-t"><thead><tr><th>Diagnosis</th><th>n</th><th>Active</th><th>Candidate</th></tr></thead><tbody id="classBody"></tbody></table>
         </div>
       </div>
       <div class="approve-row">
-        <label class="grow">הערה (אופציונלי)
-          <input id="approveNote" placeholder="למשל: נבדק מול 40 ג׳לים מהחודש האחרון">
+        <label class="grow">Note (optional)
+          <input id="approveNote" placeholder="e.g. checked against 40 gels from last month">
         </label>
-        <label class="ack hidden" id="ackWrap"><input type="checkbox" id="ackBox"> אני מאשר/ת למרות האזהרה</label>
-        <button class="btn ok" id="approveBtn">אישור והפעלת המודל</button>
-        <button class="btn danger" id="rejectBtn">דחייה</button>
+        <label class="ack hidden" id="ackWrap"><input type="checkbox" id="ackBox"> I approve despite the warning</label>
+        <button class="btn ok" id="approveBtn">Approve and activate</button>
+        <button class="btn danger" id="rejectBtn">Reject</button>
       </div>
     </section>
 
     <section class="card">
-      <h2 class="sec-h">גרסאות המודל</h2>
+      <h2 class="sec-h">Model versions</h2>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>גרסה</th><th>נוצר</th><th>הפעלה</th><th>נתוני אימון</th><th>דיוק בסט הבדיקה</th><th>פספוסים</th><th>סטטוס</th><th>אושר ע״י</th><th></th></tr></thead>
+          <thead><tr><th>Version</th><th>Created</th><th>Trigger</th><th>Training data</th><th>Test-set accuracy</th><th>Missed</th><th>Status</th><th>Approved by</th><th></th></tr></thead>
           <tbody id="verBody"></tbody>
         </table>
       </div>
     </section>
 
     <details class="card how">
-      <summary>איך עובד העדכון המבוקר?</summary>
+      <summary>How do controlled updates work?</summary>
       <ol>
-        <li><b>איסוף:</b> כל ג׳ל שפוענח וקיבל אבחנה סופית מאומתת הוא דוגמה חדשה ללמידה.</li>
-        <li><b>סט בדיקה קבוע:</b> 20% מהג׳לים המאומתים נבחרים קבוע לבדיקה בלבד – המודל לעולם לא לומד מהם, כדי שההשוואה תהיה הוגנת.</li>
-        <li><b>אימון אוטומטי:</b> כשמצטברים מספיק ג׳לים חדשים (הסף), נבנה מודל מועמד מהנתונים המקוריים + נתוני המעבדה. מקרים שבהם המחשב טעה מקבלים משקל ×3 – מהם לומדים הכי הרבה.</li>
-        <li><b>השוואה:</b> המועמד והמודל הפעיל נבדקים על אותו סט. ההמלצה חיובית רק אם הדיוק לא ירד <u>וגם</u> אין יותר פספוסים של פסים מונוקלונליים.</li>
-        <li><b>אישור אנושי:</b> שום דבר לא משתנה בלי אישור מנהל/ת המעבדה. כל גרסה נשמרת, אפשר לחזור לכל גרסה קודמת, וכל סריקה רושמת איזו גרסה נתנה את התשובה.</li>
+        <li><b>Collection:</b> every interpreted gel with a verified final diagnosis is a new learning example.</li>
+        <li><b>Fixed test set:</b> 20% of verified gels are permanently set aside for testing only. The model never learns from them, so comparisons are fair.</li>
+        <li><b>Automatic training:</b> when enough new gels accumulate (the threshold), a candidate model is built from the original data + lab data. Cases the computer got wrong get ×3 weight, since they teach the most.</li>
+        <li><b>Comparison:</b> the candidate and the active model are tested on the same set. Approval is recommended only if accuracy does not drop <u>and</u> there are no more missed monoclonal bands.</li>
+        <li><b>Human approval:</b> nothing changes without the lab manager's approval. Every version is kept, any earlier version can be restored, and every scan records which version gave its answer.</li>
       </ol>
     </details>
   </div>
@@ -298,26 +298,26 @@
 <!-- ======================= CHOOSE DIALOG ======================= -->
 <div class="overlay hidden" id="chooseDlg" role="dialog" aria-modal="true" aria-labelledby="chooseTitle">
   <div class="dialog">
-    <button class="close" id="chooseClose" aria-label="סגירה">×</button>
-    <h2 id="chooseTitle">בחרו את הצירוף שזיהיתם</h2>
-    <p class="muted">שרשרת כבדה + שרשרת קלה באותו גובה בג׳ל</p>
+    <button class="close" id="chooseClose" aria-label="Close">×</button>
+    <h2 id="chooseTitle">Choose the combination you identified</h2>
+    <p class="muted">Heavy chain + light chain at the same height on the gel</p>
 
     <div class="step">
       <div class="step-n">1</div>
       <div class="step-body">
-        <h4>שרשרת כבדה</h4>
+        <h4>Heavy chain</h4>
         <div class="opts" id="heavyOpts">
           <button class="opt" data-h="G"><b>IgG</b><small>γ</small></button>
           <button class="opt" data-h="A"><b>IgA</b><small>α</small></button>
           <button class="opt" data-h="M"><b>IgM</b><small>μ</small></button>
-          <button class="opt" data-h="free"><b>ללא</b><small>שרשרת קלה חופשית</small></button>
+          <button class="opt" data-h="free"><b>None</b><small>Free light chain</small></button>
         </div>
       </div>
     </div>
     <div class="step">
       <div class="step-n">2</div>
       <div class="step-body">
-        <h4>שרשרת קלה</h4>
+        <h4>Light chain</h4>
         <div class="opts" id="lightOpts">
           <button class="opt" data-l="K"><b>κ</b><small>Kappa</small></button>
           <button class="opt" data-l="L"><b>λ</b><small>Lambda</small></button>
@@ -326,23 +326,23 @@
     </div>
 
     <details class="other">
-      <summary>מקרה מיוחד: ביקלונלי / אחר</summary>
+      <summary>Special case: biclonal / other</summary>
       <div class="other-body">
-        <button class="opt wide" data-special="biclonal"><b>ביקלונלי</b><small>שני צירופים שונים</small></button>
-        <input id="otherText" placeholder="פירוט (למשל: IgG κ + IgA λ)">
+        <button class="opt wide" data-special="biclonal"><b>Biclonal</b><small>Two different combinations</small></button>
+        <input id="otherText" placeholder="Details (e.g. IgG κ + IgA λ)">
       </div>
     </details>
 
     <div class="choose-foot">
-      <div class="preview">הזיהוי שלכם: <b id="choicePreview">—</b></div>
-      <button class="btn primary" id="confirmChoice" disabled>אישור הזיהוי</button>
+      <div class="preview">Your identification: <b id="choicePreview">—</b></div>
+      <button class="btn primary" id="confirmChoice" disabled>Confirm</button>
     </div>
   </div>
 </div>
 
 <div class="overlay lightbox hidden" id="lightbox" aria-modal="true" role="dialog">
-  <img id="lightboxImg" alt="תמונה מוגדלת">
-  <button class="close light" id="lightboxClose" aria-label="סגירה">×</button>
+  <img id="lightboxImg" alt="Enlarged image">
+  <button class="close light" id="lightboxClose" aria-label="Close">×</button>
 </div>
 
 <div class="toast hidden" id="toast"></div>

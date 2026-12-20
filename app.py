@@ -9,7 +9,7 @@ How a scan flows
 2. In the background the computer analyses it immediately and saves its
    answer in storage/records.csv  - the answer is NOT sent to the browser.
 3. The browser shows the image (zoom / pan / contrast). The lab worker answers:
-   "מזהה" (+ chooses heavy/light chain) or "לא מזהה".
+   "Detected" (+ chooses heavy/light chain) or "Not detected".
 4. Only then the server reveals the computer's answer: split screen,
    left = human, right = computer, automatic match check.
 5. The worker confirms whether the computer's identification is correct and
@@ -304,7 +304,7 @@ def model_status():
 
 @app.post("/api/model/train")
 def model_train():
-    started = models.start_training(trigger="ידני: " + (request.get_json(silent=True) or {}).get("name", ""))
+    started = models.start_training(trigger="Manual: " + (request.get_json(silent=True) or {}).get("name", ""))
     return jsonify(started=started, state=models.state)
 
 
