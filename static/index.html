@@ -14,7 +14,7 @@
     </div>
     <div>
       <div class="brand-name">Second Look</div>
-      <div class="brand-sub">Immunofixation interpretation station</div>
+      <div class="brand-sub">Immunofixation interpretation station · prototype — not for clinical use</div>
     </div>
   </div>
   <nav class="tabs" role="tablist">
@@ -27,7 +27,7 @@
     <div class="chip" id="chipMatch" title="Agreement between interpreter and computer">Agreement <b id="statMatch">–</b></div>
     <div class="chip subtle" id="chipEngine">Engine: <b id="statEngine">–</b></div>
     <label class="operator">
-      <span>Interpreter</span>
+      <span>Reader</span>
       <input id="operator" placeholder="Name / staff ID" autocomplete="off">
     </label>
     <button class="btn ghost" id="inboxBtn" title="Open the folder the scanner saves to">
@@ -67,7 +67,7 @@
       </div>
     </div>
 
-    <!-- reading state -->
+    <!-- work state: image on the left, reading form / result on the right -->
     <div id="stateRead" class="state hidden">
       <div class="stage-head">
         <div>
@@ -82,113 +82,116 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg>
           View sheet
         </button>
-        <div class="blind-note">
-          <svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 5.1A10 10 0 0112 5c5 0 9 4.5 10 7-.4 1-1.2 2.3-2.4 3.5M6.2 6.2C4.2 7.6 2.7 9.6 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.2"/></svg>
-          The computer's result is already saved and will be shown only after you enter your reading
-        </div>
       </div>
 
-      <div class="viewer-wrap">
-        <div class="viewer" id="viewer" tabindex="0" aria-label="Gel image. Scroll to zoom, drag to pan">
-          <img id="gelImg" alt="Gel image" draggable="false">
-          <div class="guide" id="guide"></div>
-          <div class="zoom-badge" id="zoomBadge">100%</div>
-        </div>
-        <div class="toolbar">
-          <div class="tgroup">
-            <button class="icon" id="zoomIn" title="Zoom in (+)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg></button>
-            <button class="icon" id="zoomOut" title="Zoom out (−)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button>
-            <button class="icon" id="zoomFit" title="Fit to screen (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <nav class="strip hidden" id="strip" aria-label="Samples on this sheet"></nav>
+
+      <div class="work">
+        <div class="viewer-wrap">
+          <div class="viewer" id="viewer" tabindex="0" aria-label="Gel image. Scroll to zoom, drag to pan">
+            <div class="layer" id="gelLayer">
+              <img id="gelImg" alt="Gel image" draggable="false">
+              <div class="band hidden" id="band"><span>Model marking</span></div>
+            </div>
+            <div class="guide" id="guide"></div>
+            <div class="zoom-badge" id="zoomBadge">100%</div>
           </div>
-          <div class="tgroup sliders">
-            <label>Contrast <input type="range" id="contrast" min="50" max="300" value="100"></label>
-            <label>Brightness <input type="range" id="brightness" min="50" max="160" value="100"></label>
+          <div class="toolbar">
+            <div class="tgroup">
+              <button class="icon" id="zoomIn" title="Zoom in (+)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg></button>
+              <button class="icon" id="zoomOut" title="Zoom out (−)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button>
+              <button class="icon" id="zoomFit" title="Fit to screen (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+            </div>
+            <div class="tgroup sliders">
+              <label>Contrast <input type="range" id="contrast" min="80" max="260" value="100"></label>
+              <label>Brightness <input type="range" id="brightness" min="60" max="130" value="100"></label>
+            </div>
+            <div class="tgroup">
+              <label class="toggle"><input type="checkbox" id="guideToggle" checked> Guide line</label>
+              <label class="toggle"><input type="checkbox" id="invertToggle"> Invert</label>
+              <label class="toggle model-only hidden"><input type="checkbox" id="bandToggle" checked> <span class="mag">Model marking</span></label>
+              <label class="toggle model-only hidden"><input type="checkbox" id="annotToggle"> Analyzer boxes</label>
+              <button class="link" id="resetFilters">Reset view</button>
+            </div>
           </div>
-          <div class="tgroup">
-            <label class="toggle"><input type="checkbox" id="guideToggle" checked> Horizontal guide line</label>
-            <label class="toggle"><input type="checkbox" id="invertToggle"> Invert colours</label>
-            <button class="link" id="resetFilters">Reset</button>
+        </div>
+
+        <!-- reading form -->
+        <section class="panel" id="formPanel" aria-live="polite">
+          <div class="stage-banner hidden" id="stageBanner"></div>
+          <h2 id="formTitle">What do you see on the gel?</h2>
+          <div class="v" id="vBtns">
+            <button data-v="neg" aria-pressed="false"><b>Negative</b><span>No monoclonal protein detected</span><kbd>1</kbd></button>
+            <button data-v="pos" aria-pressed="false"><b>Positive</b><span>Monoclonal protein detected — choose the type</span><kbd>2</kbd></button>
+            <button data-v="unc" aria-pressed="false"><b>Unclear</b><span>Cannot decide — choose a reason</span><kbd>3</kbd></button>
+            <button data-v="retake" aria-pressed="false" class="mini" id="retakeV">
+              <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><b>Photo retake needed</b></button>
           </div>
-        </div>
-      </div>
 
-      <div class="decide">
-        <button class="big yes" id="btnYes">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-          <span><b>Positive</b><small>A monoclonal band is present</small></span>
-        </button>
-        <button class="big no" id="btnNo">
-          <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
-          <span><b>Negative</b><small>Polyclonal smear only</small></span>
-        </button>
-        <button class="big unclear" id="btnUnclear">
-          <svg viewBox="0 0 24 24"><path d="M9.1 9a3 3 0 015.8 1c0 2-3 2.5-3 4.5M12 18h.01"/></svg>
-          <span><b>Unclear</b></span>
-        </button>
-        <button class="big retake" id="btnRetake">
-          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-          <span><b>Photo retake needed</b></span>
-        </button>
-      </div>
-    </div>
-
-    <!-- compare state -->
-    <div id="stateCompare" class="state hidden">
-      <div class="stage-head">
-        <div>
-          <div class="nav-row">
-            <button class="link back hidden" id="prevBtn2">← Previous scan</button>
-            <button class="link back hidden" id="sheetBtn2">View sheet</button>
+          <div class="sub hidden" id="posBox">
+            <div class="kept" id="kept"></div>
+            <h4 id="abTitle">Antibody 1</h4>
+            <fieldset><legend>Heavy chain</legend>
+              <div class="row" id="heavyRow">
+                <button data-h="G">G</button><button data-h="A">A</button><button data-h="M">M</button><button data-h="-">Not visible</button>
+              </div></fieldset>
+            <fieldset><legend>Light chain</legend>
+              <div class="row" id="lightRow">
+                <button data-l="K">κ</button><button data-l="L">λ</button><button data-l="-">Not visible</button>
+              </div></fieldset>
+            <div class="tip hidden" id="posTip"></div>
+            <fieldset><legend>Other finding</legend>
+              <div class="row">
+                <button id="addAb">+ Add another antibody</button>
+                <button id="rareBtn" aria-pressed="false">Suspected IgD or IgE</button>
+              </div></fieldset>
           </div>
-          <div class="eyebrow"><span id="cmpSheetLine"></span>Comparison · scan <span id="cmpScanId"></span></div>
-          <h1 id="cmpSample">—</h1>
-        </div>
-        <div id="matchBadge" class="match-badge"></div>
-      </div>
 
-      <div class="compare">
-        <article class="side human">
-          <div class="side-head"><span class="tag">Left</span><h3>Human reading</h3>
-            <button class="btn small-btn" id="editReading" title="Change your reading. Your first (blind) answer stays recorded.">✎ Edit my reading</button></div>
-          <div class="result" id="humanResult"></div>
-          <dl class="meta" id="humanMeta"></dl>
-          <div class="thumb"><img id="humanImg" alt="Original scan"></div>
-        </article>
-        <div class="vs" aria-hidden="true">VS</div>
-        <article class="side ai">
-          <div class="side-head"><span class="tag">Right</span><h3>Computer result</h3></div>
-          <div class="result" id="aiResult"></div>
-          <div class="conf"><div class="conf-bar"><i id="confFill"></i></div><span id="confText"></span></div>
-          <dl class="meta" id="aiMeta"></dl>
-          <ul class="reasons" id="aiReasons"></ul>
-          <div class="thumb"><img id="aiImg" alt="Scan with detected bands marked"></div>
-        </article>
-      </div>
+          <div class="sub hidden" id="uncBox">
+            <fieldset><legend>Reason</legend>
+              <div class="col">
+                <button data-why="edge"><b>Borderline finding</b><span>Goes to a second reader</span></button>
+                <button data-why="bad"><b>Sample or photo not OK</b><span>Repeat test — the model answer is not shown</span></button>
+              </div></fieldset>
+            <fieldset class="hidden" id="issueSet"><legend>What is wrong?</legend>
+              <div class="col">
+                <button data-issue="blurry">Blurry or cropped photo</button>
+                <button data-issue="smear">Smear or dark background</button>
+                <button data-issue="weak">Sample too weak</button>
+                <button data-issue="other">Other — describe in the note</button>
+              </div></fieldset>
+          </div>
 
-      <div class="retake-card card hidden" id="retakeCard">
-        <h3>📷 Marked "Photo retake needed"</h3>
-        <p class="muted">This scan is not compared and not used for training. Marked by mistake?</p>
-        <button class="btn primary" id="reopenBtn">↺ Undo — return it to the queue</button>
-      </div>
+          <label class="note-l">Note <small>optional</small><textarea id="note" rows="2"></textarea></label>
+          <div class="acts">
+            <button class="btn primary go" id="lockBtn" disabled>Lock reading and show the model</button>
+            <button class="link hidden" id="cancelEdit">Cancel</button>
+          </div>
+          <small class="why-locked" id="lockWhy"></small>
+        </section>
 
-      <div class="verdict card" id="verdictCard">
-        <h3>Was the computer's identification correct?</h3>
-        <div class="verdict-btns">
-          <button class="pill ok" data-verdict="correct">✓ Correct</button>
-          <button class="pill bad" data-verdict="incorrect">✗ Incorrect</button>
-          <button class="pill" data-verdict="unsure">Not sure</button>
-        </div>
-        <div class="verdict-row">
-          <label>Final diagnosis (used to train the model)
-            <select id="finalLabel"></select>
-          </label>
-          <label class="grow">Notes
-            <input id="notes" placeholder="Optional">
-          </label>
-        </div>
-        <div class="verdict-actions">
-          <button class="btn primary" id="saveVerdict" disabled>Save and go to next scan</button>
-        </div>
+        <!-- result after the reading -->
+        <section class="panel hidden" id="resultPanel" aria-live="polite">
+          <h2 id="resTitle">—</h2>
+          <div class="two">
+            <div class="you"><small id="youLbl">Your reading</small><b id="youRes"></b><small id="youMeta"></small></div>
+            <div class="model" id="modelCard"><small>Model</small><b id="modelRes"></b><small id="modelConf"></small></div>
+          </div>
+          <div class="tip hidden" id="routeTip"></div>
+          <dl class="trail hidden" id="finalTrail"></dl>
+          <div class="acts">
+            <button class="btn primary go hidden" id="resApprove">Approve result</button>
+            <button class="btn primary go hidden" id="resSecond">Send to second reader</button>
+            <button class="btn primary go hidden" id="reopenBtn">↺ Undo — return it to the queue</button>
+            <button class="btn hidden" id="nextBtn">Next scan →</button>
+          </div>
+          <div class="acts small-acts">
+            <button class="link hidden" id="resSecondAlt">Send to a second reader anyway</button>
+            <button class="link hidden" id="editBtn">✎ Correct my reading</button>
+          </div>
+          <details class="why-model hidden" id="whyModel"><summary>Why did the model decide this?</summary>
+            <dl class="meta" id="aiMeta"></dl><ul class="reasons" id="aiReasons"></ul></details>
+        </section>
       </div>
     </div>
   </section>
@@ -207,7 +210,8 @@
           <option value="match">Match</option>
           <option value="mismatch">Mismatch</option>
           <option value="pending">Pending</option>
-          <option value="retake">Retake needed</option>
+          <option value="second">Second reader / expert</option>
+          <option value="retake">Repeat test</option>
         </select>
         <a class="btn primary" href="/api/export.csv" id="exportBtn">
           <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
@@ -219,8 +223,7 @@
     <div class="table-scroll">
       <table>
         <thead><tr>
-          <th>Scan</th><th>Sheet · #</th><th>Sample</th><th>Time</th><th>Interpreter</th>
-          <th>Human</th><th>Computer</th><th>Confidence</th><th>Agreement</th><th>Verdict</th><th>Final diagnosis</th>
+          <th>Sheet · #</th><th>Time</th><th>First reader</th><th>Computer</th><th>Second reader</th><th>Final result</th><th>Status</th>
         </tr></thead>
         <tbody id="historyBody"></tbody>
       </table>
@@ -327,58 +330,6 @@
 </main>
 
 <!-- ======================= CHOOSE DIALOG ======================= -->
-<div class="overlay hidden" id="chooseDlg" role="dialog" aria-modal="true" aria-labelledby="chooseTitle">
-  <div class="dialog">
-    <button class="close" id="chooseClose" aria-label="Close">×</button>
-    <h2 id="chooseTitle">Choose the combination you identified</h2>
-    <p class="muted">Heavy chain + light chain at the same height on the gel</p>
-
-    <div class="step">
-      <div class="step-n">1</div>
-      <div class="step-body">
-        <h4>Heavy chain</h4>
-        <div class="opts" id="heavyOpts">
-          <button class="opt" data-h="G"><b>IgG</b><small>γ</small></button>
-          <button class="opt" data-h="A"><b>IgA</b><small>α</small></button>
-          <button class="opt" data-h="M"><b>IgM</b><small>μ</small></button>
-          <button class="opt" data-h="free"><b>None</b><small>Free light chain</small></button>
-        </div>
-      </div>
-    </div>
-    <div class="step">
-      <div class="step-n">2</div>
-      <div class="step-body">
-        <h4>Light chain</h4>
-        <div class="opts" id="lightOpts">
-          <button class="opt" data-l="K"><b>κ</b><small>Kappa</small></button>
-          <button class="opt" data-l="L"><b>λ</b><small>Lambda</small></button>
-        </div>
-      </div>
-    </div>
-
-    <div class="edit-only hidden" id="editOnly">
-      <h4>Or change to</h4>
-      <div class="opts">
-        <button class="opt" data-special="negative"><b>Negative</b><small>No monoclonal protein</small></button>
-        <button class="opt" data-special="review"><b>Unclear</b><small>Needs further review</small></button>
-      </div>
-    </div>
-
-    <details class="other">
-      <summary>Special case: biclonal / other</summary>
-      <div class="other-body">
-        <button class="opt wide" data-special="biclonal"><b>Biclonal</b><small>Two different combinations</small></button>
-        <input id="otherText" placeholder="Details (e.g. IgG κ + IgA λ)">
-      </div>
-    </details>
-
-    <div class="choose-foot">
-      <div class="preview">Your identification: <b id="choicePreview">—</b></div>
-      <button class="btn primary" id="confirmChoice" disabled>Confirm</button>
-    </div>
-  </div>
-</div>
-
 <!-- whole sheet: where each sample was cut from -->
 <div class="overlay hidden" id="sheetDlg" aria-modal="true" role="dialog">
   <div class="dialog sheet-dialog">

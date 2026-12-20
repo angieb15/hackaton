@@ -3,14 +3,18 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 let LABELS = {};
 let queue = [];
-let current = null;        // scan being read
+let current = null;        // scan on screen
+let mode = "first";        // first | second | expert | edit | result
 let shownAt = 0;           // for measuring reading time
-let choice = { h: null, l: null, special: null };
-let verdictSel = null;
-let editMode = false;       // chooser used to correct a reading after the reveal
-const trail = [];           // scans finished in this session, for "← Previous scan"
+const trail = [];          // scans finished in this session, for "← Previous scan"
 const sheetLine = (s) => s.sheet_id ? `Set ${s.sheet_id} · sample ${s.sheet_position} · ` : "";
-const LATIN = new Set(["G-K","G-L","A-K","A-L","M-K","M-L"]);
+const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
+// status -> [badge class, short text]
+const STATUS = {
+  pending: ["wait", "Open"], answered: ["mid", "To approve"], second: ["sec", "2nd reader"],
+  expert: ["sec", "Expert"], done: ["yes", "Final"], retake: ["retake", "Repeat"],
+};
+const LOW_CONF = 0.9;      // below this the model's answer is flagged "low confidence"
 
 /* ---------------- helpers ---------------- */
 async function api(url, opts = {}) {
@@ -18,28 +22,32 @@ async function api(url, opts = {}) {
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }
+const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+async function send(url, body) {          // POST that returns {ok, data} and shows server messages
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) toast(d.error || `Error ${r.status}`);
+  return r.ok ? d : null;
+}
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 2600);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 3200);
 }
 const labelText = (l) => LABELS[l] || l || "—";
 const pct = (v) => (v === null || v === undefined || v === "") ? "–" : Math.round(v * 100) + "%";
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
-function setResult(el, label, extra) {
-  el.textContent = labelText(label) + (extra ? ` · ${extra}` : "");
-  el.classList.toggle("he", !LATIN.has(label));
-}
 function show(state) {
-  ["stateEmpty", "stateRead", "stateCompare"].forEach((id) => $("#" + id).classList.toggle("hidden", id !== state));
+  ["stateEmpty", "stateRead"].forEach((id) => $("#" + id).classList.toggle("hidden", id !== state));
 }
+const modelText = (l) => !l ? "—" : l === "negative" ? "Negative" : l === "review" ? "Unclear" : `Positive · ${labelText(l)}`;
 
 /* ---------------- operator ---------------- */
 const opInput = $("#operator");
 opInput.value = localStorage.getItem("sl_operator") || "";
-opInput.addEventListener("input", () => { localStorage.setItem("sl_operator", opInput.value.trim()); opInput.classList.remove("need"); });
+opInput.addEventListener("input", () => { localStorage.setItem("sl_operator", opInput.value.trim()); opInput.classList.remove("need"); updateLock(); });
 function requireOperator() {
   if (opInput.value.trim()) return true;
-  opInput.classList.add("need"); opInput.focus(); toast("Please enter the interpreter's name first");
+  opInput.classList.add("need"); opInput.focus(); toast("Please enter the reader's name first");
   return false;
 }
 
@@ -54,16 +62,16 @@ $$(".tab").forEach((b) => b.addEventListener("click", () => {
 /* ---------------- queue + polling ---------------- */
 async function refreshQueue() {
   try {
-    const q = await api("/api/queue");
+    const q = await api(`/api/queue?me=${encodeURIComponent(opInput.value.trim())}`);
     const known = new Set(queue.map((x) => x.scan_id));
     const fresh = q.pending.filter((x) => !known.has(x.scan_id));
     queue = q.pending;
     renderQueue();
     $("#statEngine").textContent = q.model ? `model ${q.model_version}` : "rules";
     $("#tabDot").classList.toggle("hidden", !q.candidate_waiting);
-    const idle = !current && $("#stateCompare").classList.contains("hidden");
-    if (idle) {
-      queue.length ? openScan(queue[0].scan_id) : show("stateEmpty");   // new scan opens by itself
+    if (!current) {
+      const next = queue.find((x) => x.status === "pending") || queue.find((x) => !x.mine);
+      next ? openScan(next.scan_id) : show("stateEmpty");      // new scan opens by itself
     } else if (fresh.length && refreshQueue.ready) {
       toast(`New scan received: ${fresh[0].sample_id}`);
     }
@@ -83,9 +91,11 @@ function renderQueue() {
     if (!g) { g = { key, items: [] }; groups.push(g); }
     g.items.push(s);
   });
+  const tag = (s) => s.status === "pending" ? "" : `<span class="badge sec">${STATUS[s.status][1]}</span>`;
   const item = (s) => `
-    <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""}">
-      <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)}</div>
+    <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""} ${s.mine ? "mine" : ""}"
+        title="${s.mine ? "You already read this scan — another person has to do the second reading" : ""}">
+      <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)} ${tag(s)}</div>
       <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
     </li>`;
   $("#queueList").innerHTML = groups.map((g) => g.key
@@ -93,7 +103,6 @@ function renderQueue() {
     : g.items.map(item).join("")).join("");
   $$("#queueList li[data-id]").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
   $$("#queueList .q-sheet").forEach((h) => h.addEventListener("click", () => openSheet(h.dataset.sheet)));
-  $$("#queueList li").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
 }
 async function refreshStats() {
   const s = await api("/api/stats");
@@ -103,7 +112,6 @@ async function refreshStats() {
 /* ---------------- open a scan ---------------- */
 async function openScan(id) {
   const s = await api(`/api/scan/${id}`);
-  if (s.human_label) { showCompare(s); return; }
   current = s;
   $("#sheetLine").textContent = sheetLine(s);
   $("#sheetBtn").classList.toggle("hidden", !s.sheet_id);
@@ -112,16 +120,35 @@ async function openScan(id) {
   $("#sampleId").textContent = s.sample_id;
   $("#scanTime").textContent = `Scanned ${s.scanned_at}`;
   show("stateRead");
-  loadImage(`/images/${s.image_file}`);
-  shownAt = Date.now();
+  if (loadImage.src !== `/images/${s.image_file}`) loadImage(`/images/${s.image_file}`);
+  renderStrip(s);
   renderQueue();
+  if (s.status === "pending") startForm("first");
+  else if (s.status === "second" || s.status === "expert") startForm(s.status);
+  else showResult(s);
 }
+
+async function renderStrip(s) {
+  const el = $("#strip");
+  if (!s.sheet_id) { el.classList.add("hidden"); return; }
+  const sh = await api(`/api/sheet/${s.sheet_id}`);
+  if (!current || current.sheet_id !== s.sheet_id) return;
+  el.classList.remove("hidden");
+  el.innerHTML = sh.samples.map((x) => {
+    const [cls, txt] = STATUS[x.status] || ["", x.status];
+    return `<button class="st-${cls}" data-id="${esc(x.scan_id)}" aria-current="${x.scan_id === current.scan_id}"
+      title="Sample ${x.position}: ${txt}"><b>${x.position}</b><i>${txt}</i></button>`;
+  }).join("");
+  $$("#strip button").forEach((b) => b.onclick = () => openScan(b.dataset.id));
+}
+
 
 /* ---------------- zoom / pan viewer ---------------- */
 const viewer = $("#viewer"), img = $("#gelImg"), guide = $("#guide");
 const V = { s: 1, x: 0, y: 0, fit: 1 };
+const layer = $("#gelLayer");
 function applyT() {
-  img.style.transform = `translate(${V.x}px,${V.y}px) scale(${V.s})`;
+  layer.style.transform = `translate(${V.x}px,${V.y}px) scale(${V.s})`;
   $("#zoomBadge").textContent = Math.round((V.s / V.fit) * 100) + "%";
   viewer.classList.toggle("pixel", V.s > 3);
 }
@@ -136,7 +163,11 @@ function zoomAt(f, cx, cy) {
   const k = ns / V.s;
   V.x = cx - (cx - V.x) * k; V.y = cy - (cy - V.y) * k; V.s = ns; applyT();
 }
-function loadImage(src) { img.onload = fit; img.src = src; resetFilters(); }
+function loadImage(src) {
+  loadImage.src = src; $("#annotToggle").checked = false;
+  img.onload = () => { layer.style.width = img.naturalWidth + "px"; layer.style.height = img.naturalHeight + "px"; fit(); };
+  img.src = src; resetFilters();
+}
 viewer.addEventListener("wheel", (e) => {
   e.preventDefault();
   const r = viewer.getBoundingClientRect();
@@ -166,62 +197,278 @@ function resetFilters() { $("#contrast").value = 100; $("#brightness").value = 1
 ["contrast", "brightness", "invertToggle"].forEach((id) => $("#" + id).addEventListener("input", applyFilters));
 $("#resetFilters").onclick = resetFilters;
 document.addEventListener("keydown", (e) => {
-  if ($("#stateRead").classList.contains("hidden") || !$("#chooseDlg").classList.contains("hidden") || !$("#sheetDlg").classList.contains("hidden")) return;
-  if (["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+  if ($("#stateRead").classList.contains("hidden") || !$("#sheetDlg").classList.contains("hidden")) return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (!$("#formPanel").classList.contains("hidden") && ["1", "2", "3"].includes(e.key)) {
+    pickV({ 1: "neg", 2: "pos", 3: "unc" }[e.key]); return;
+  }
   if (e.key === "+" || e.key === "=") $("#zoomIn").click();
   if (e.key === "-") $("#zoomOut").click();
   if (e.key === "0") fit();
 });
 
-/* ---------------- human answer ---------------- */
-$("#btnYes").onclick = () => { if (requireOperator()) openChoose(); };
-$("#btnNo").onclick = () => { if (requireOperator()) submitHuman("no"); };
-$("#btnUnclear").onclick = () => { if (requireOperator()) submitHuman("unclear"); };
-$("#btnRetake").onclick = () => { if (requireOperator()) submitHuman("retake"); };
 
-function openChoose(edit = false) {
-  editMode = edit;
-  $("#chooseTitle").textContent = edit ? "Correct your reading" : "Choose the combination you identified";
-  $("#editOnly").classList.toggle("hidden", !edit);
-  choice = { h: null, l: null, special: null };
-  $$(".opt").forEach((o) => o.classList.remove("sel"));
-  $("#otherText").value = ""; $(".other").open = false;
-  updateChoice();
-  $("#chooseDlg").classList.remove("hidden");
+/* ---------------- model marking + analyzer view on the image ---------------- */
+function setReveal(s) {
+  const b = s && s.ai_band;
+  $$(".model-only").forEach((x) => x.classList.toggle("hidden", !s || !s.ai_label));
+  const band = $("#band");
+  if (b && $("#bandToggle").checked) {
+    band.style.left = b.x0 * 100 + "%"; band.style.width = (b.x1 - b.x0) * 100 + "%";
+    band.style.top = b.y0 * 100 + "%"; band.style.height = (b.y1 - b.y0) * 100 + "%";
+    band.classList.remove("hidden");
+  } else band.classList.add("hidden");
+  $("#bandToggle").parentElement.classList.toggle("hidden", !b);
 }
-function closeChoose() { $("#chooseDlg").classList.add("hidden"); }
-$("#chooseClose").onclick = closeChoose;
-$("#chooseDlg").addEventListener("click", (e) => { if (e.target.id === "chooseDlg") closeChoose(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeChoose(); });
-$$("#heavyOpts .opt").forEach((b) => b.onclick = () => { choice.h = b.dataset.h; choice.special = null; updateChoice(); });
-$$("#lightOpts .opt").forEach((b) => b.onclick = () => { choice.l = b.dataset.l; choice.special = null; updateChoice(); });
-$$("[data-special]").forEach((b) => b.onclick = () => { choice = { h: null, l: null, special: b.dataset.special }; updateChoice(); });
-function choiceLabel() {
-  if (choice.special) return choice.special;
-  if (!choice.h || !choice.l) return null;
-  return choice.h === "free" ? `free-${choice.l}` : `${choice.h}-${choice.l}`;
-}
-function updateChoice() {
-  $$("#heavyOpts .opt").forEach((o) => o.classList.toggle("sel", o.dataset.h === choice.h));
-  $$("#lightOpts .opt").forEach((o) => o.classList.toggle("sel", o.dataset.l === choice.l));
-  $$("[data-special]").forEach((o) => o.classList.toggle("sel", o.dataset.special === choice.special));
-  const l = choiceLabel();
-  $("#choicePreview").textContent = l ? labelText(l) : "—";
-  $("#confirmChoice").disabled = !l;
-}
-$("#confirmChoice").onclick = () => {
-  const l = choiceLabel(); if (!l) return;
-  closeChoose();
-  editMode ? submitEdit(l) : submitHuman("yes", l);
+$("#bandToggle").onchange = () => setReveal(current);
+$("#annotToggle").onchange = (e) => {
+  if (!current || !current.annotated) return;
+  img.src = e.target.checked ? current.annotated : `/images/${current.image_file}`;
 };
-async function submitEdit(label) {
-  const detected = { negative: "no", review: "unclear" }[label] || "yes";
-  const s = await post(`/api/scan/${compareScan.scan_id}/edit-human`,
-    { detected, label, other_text: $("#otherText").value.trim() });
-  toast(s.human_edited ? `Reading changed to ${labelText(s.human_label)} — first answer kept` : "Reading restored to your first answer");
-  showCompare(s);
+
+/* ---------------- reading form (first reader, second reader, expert, correction) ---------------- */
+let A;   // the reading being built
+const blank = () => ({ v: null, list: [], h: null, l: null, rare: false, why: null, issue: null });
+
+function startForm(m, prefill) {
+  mode = m;
+  A = prefill || blank();
+  $("#note").value = prefill ? (current.notes || "") : "";
+  $("#formPanel").classList.remove("hidden");
+  $("#resultPanel").classList.add("hidden");
+  setReveal(m === "edit" ? current : null);
+  const banner = $("#stageBanner");
+  const txt = {
+    second: "<b>Second reading.</b> Read the gel on your own: the first reading and the model are hidden. It must be a different person from the first reader.",
+    expert: "<b>Expert reading.</b> The second reader also found this borderline. Your decision is the result.",
+    edit: "<b>Correcting your reading.</b> Your first answer stays recorded, and a corrected reading goes to a second reader.",
+  }[m];
+  banner.innerHTML = txt || "";
+  banner.classList.toggle("hidden", !txt);
+  $("#formTitle").textContent = m === "edit" ? "Correct your reading" : "What do you see on the gel?";
+  $("#retakeV").classList.toggle("hidden", m === "edit");
+  $("#cancelEdit").classList.toggle("hidden", m !== "edit");
+  $("#lockBtn").textContent = { first: "Lock reading and show the model", second: "Save second reading",
+                                expert: "Save expert decision", edit: "Save corrected reading" }[m];
+  shownAt = Date.now();
+  renderForm();
 }
-$("#editReading").onclick = () => openChoose(true);
+
+function pickV(v) {
+  if (v === "retake" && mode === "edit") return;
+  A.v = v;
+  if (v === "retake") { A.why = "bad"; }
+  if (v === "unc" && A.why === null) A.why = null;
+  renderForm();
+}
+$$("#vBtns button").forEach((b) => b.onclick = () => pickV(b.dataset.v));
+$$("#heavyRow button").forEach((b) => b.onclick = () => { if (!b.disabled) { A.h = A.h === b.dataset.h ? null : b.dataset.h; renderForm(); } });
+$$("#lightRow button").forEach((b) => b.onclick = () => { if (!b.disabled) { A.l = A.l === b.dataset.l ? null : b.dataset.l; renderForm(); } });
+$("#rareBtn").onclick = () => { A.rare = !A.rare; renderForm(); };
+$("#addAb").onclick = () => {
+  if (!A.h || !A.l) return;
+  A.list.push([A.h, A.l]); A.h = A.l = null; renderForm();
+};
+$$("[data-why]").forEach((b) => b.onclick = () => { A.why = b.dataset.why; if (A.why === "edge") A.issue = null; renderForm(); });
+$$("[data-issue]").forEach((b) => b.onclick = () => { A.issue = b.dataset.issue; renderForm(); });
+$("#note").oninput = () => updateLock();
+$("#cancelEdit").onclick = () => showResult(current);
+
+const abText = (h, l) => h === "-" ? `${LIGHT[l]} only` : l === "-" ? `${HEAVY[h]}, no light chain` : `${HEAVY[h]} ${LIGHT[l]}`;
+const sameAb = (a, h, l) => a[0] === h && a[1] === l;
+function allAbs() { return A.h && A.l ? [...A.list, [A.h, A.l]] : [...A.list]; }
+
+function renderForm() {
+  const v = A.v === "retake" ? "unc" : A.v;
+  $$("#vBtns button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === A.v));
+  $("#posBox").classList.toggle("hidden", A.v !== "pos");
+  $("#uncBox").classList.toggle("hidden", v !== "unc");
+  // positive: antibodies already kept
+  $("#kept").innerHTML = A.list.map(([h, l], i) => `<div><span>Antibody ${i + 1}: <b>${abText(h, l)}</b></span>
+    <button class="link" data-del="${i}">Remove</button></div>`).join("");
+  $$("[data-del]").forEach((b) => b.onclick = () => { A.list.splice(+b.dataset.del, 1); renderForm(); });
+  $("#abTitle").textContent = `Antibody ${A.list.length + 1}${A.h && A.l ? ": " + abText(A.h, A.l) : ""}`;
+  // "Not visible" only in one of the two chains; the same antibody cannot be chosen twice
+  $$("#heavyRow button").forEach((b) => {
+    const h = b.dataset.h;
+    b.setAttribute("aria-pressed", A.h === h);
+    b.disabled = (h === "-" && A.l === "-") || (A.l && A.list.some((a) => sameAb(a, h, A.l)));
+  });
+  $$("#lightRow button").forEach((b) => {
+    const l = b.dataset.l;
+    b.setAttribute("aria-pressed", A.l === l);
+    b.disabled = (l === "-" && A.h === "-") || (A.h && A.list.some((a) => sameAb(a, A.h, l)));
+  });
+  $("#addAb").disabled = !(A.h && A.l) || A.list.length >= 3;
+  $("#rareBtn").setAttribute("aria-pressed", A.rare);
+  const tips = [];
+  if (A.h === "-" || A.l === "-") tips.push("No chain visible at all? Choose <b>Negative</b>.");
+  const abs = allAbs();
+  if (abs.length && abs.every(([h]) => h === "-") && !A.rare)
+    tips.push("Light chain only: consider IgD and IgE testing, according to the lab procedure.");
+  if (abs.length > 1) tips.push("More than one antibody goes to a second reader — the model gives a single type.");
+  $("#posTip").innerHTML = tips.join("<br>");
+  $("#posTip").classList.toggle("hidden", !tips.length);
+  // unclear
+  $$("[data-why]").forEach((b) => b.setAttribute("aria-pressed", A.why === b.dataset.why));
+  $("#issueSet").classList.toggle("hidden", A.why !== "bad");
+  $$("[data-issue]").forEach((b) => b.setAttribute("aria-pressed", A.issue === b.dataset.issue));
+  $$("[data-why=bad]").forEach((b) => b.classList.toggle("hidden", mode === "edit"));
+  updateLock();
+}
+
+function missing() {
+  if (!opInput.value.trim() && mode !== "edit") return "Enter the reader's name at the top.";
+  if (!A || !A.v) return "Choose Negative, Positive or Unclear.";
+  if (A.v === "pos") {
+    if ((A.h && !A.l) || (!A.h && A.l)) return "Choose both the heavy and the light chain.";
+    if (!allAbs().length) return "Choose the heavy and the light chain.";
+  }
+  if (A.v === "unc" || A.v === "retake") {
+    if (!A.why) return "Choose a reason.";
+    if (A.why === "bad" && !A.issue) return "Choose what is wrong with the sample or photo.";
+    if (A.issue === "other" && !$("#note").value.trim()) return "Describe the problem in the note.";
+  }
+  return "";
+}
+function updateLock() {
+  if (!A) return;
+  const m = missing();
+  $("#lockBtn").disabled = !!m;
+  $("#lockWhy").textContent = m || (mode === "first" ? "The model's answer is shown only after you lock your reading." : "");
+}
+
+function answerBody() {
+  const v = A.v === "unc" && A.why === "bad" ? "retake" : A.v;
+  return {
+    v, why: A.why, issue: A.issue, rare: A.v === "pos" && A.rare,
+    antibodies: A.v === "pos" ? allAbs().map(([h, l]) => ({ h, l })) : [],
+    note: $("#note").value.trim(), operator: opInput.value.trim(),
+    seconds: Math.round((Date.now() - shownAt) / 1000),
+  };
+}
+
+$("#lockBtn").onclick = async () => {
+  if (missing() || !current) return;
+  if (mode !== "edit" && !requireOperator()) return;
+  const url = { first: "human", second: "second", expert: "second", edit: "edit-human" }[mode];
+  const s = await send(`/api/scan/${current.scan_id}/${url}`, answerBody());
+  if (!s) return;
+  if (mode !== "edit") trail.push(s.scan_id);
+  queue = queue.filter((q) => q.scan_id !== s.scan_id);
+  renderQueue();
+  if (s.status === "retake") { toast(`${s.sample_id}: repeat test`); return goNext(); }
+  if (s.status === "expert") { toast("Borderline again — sent to an expert"); return goNext(); }
+  current = s;
+  showResult(s);
+  renderStrip(s);
+  if (mode === "second" || mode === "expert") toast("Saved — this is the final result");
+};
+
+/* ---------------- result: agreement, model, next step ---------------- */
+function showResult(s) {
+  mode = "result";
+  current = s;
+  $("#formPanel").classList.add("hidden");
+  $("#resultPanel").classList.remove("hidden");
+  setReveal(s);
+  const hide = (id, h) => $(id).classList.toggle("hidden", h);
+  const st = s.status;
+  const hasModel = !!s.ai_label;
+
+  // title
+  let title;
+  if (st === "retake") title = "Repeat test";
+  else if (st === "done") title = `Final result: ${s.final_result || s.final_text}`;
+  else if (s.auto_match === "yes") title = "Agreement";
+  else if (s.human_label && s.ai_label && !["negative", "review"].includes(s.human_label)
+           && !["negative", "review"].includes(s.ai_label)) title = "Agreement on Positive, not on the type";
+  else title = "No agreement";
+  $("#resTitle").textContent = title;
+
+  // cards
+  $("#youLbl").textContent = s.operator ? `First reading · ${s.operator}` : "Your reading";
+  $("#youRes").textContent = s.human_result || "—";
+  $("#youMeta").innerHTML = s.human_edited ? `<span class="edited">Corrected after seeing the model — first answer: ${esc(s.human_first_text)}</span>` : "";
+  $("#modelCard").classList.toggle("hidden", !hasModel);
+  if (hasModel) {
+    const conf = parseFloat(s.ai_confidence) || 0;
+    $("#modelRes").textContent = modelText(s.ai_label);
+    const second = Object.entries(s.ai_top3 || {}).find(([k]) => k !== s.ai_label);
+    $("#modelConf").innerHTML = conf < LOW_CONF
+      ? `<span class="low">Low confidence, ${pct(conf)}.</span>${second ? ` Second option: ${esc(labelText(second[0]))} (${pct(second[1])})` : ""}`
+      : `Confidence ${pct(conf)}`;
+  }
+
+  // why a second reader is needed
+  const reasons = (s.route || "").split(" | ").filter(Boolean);
+  $("#routeTip").innerHTML = st === "answered" && reasons.length
+    ? `<b>Needs a second reader:</b> ${reasons.map(esc).join(" · ")}` : st === "retake"
+    ? "The sample or photo is not usable. It is not compared with the model and not used for training." : "";
+  hide("#routeTip", !$("#routeTip").innerHTML);
+
+  // who decided what (after the result is final)
+  const rows = [];
+  if (st === "done" || s.second_operator) {
+    rows.push(["First reader", `${esc(s.operator)} — ${esc(s.human_result)}`]);
+    if (hasModel) rows.push(["Model", esc(modelText(s.ai_label))]);
+    if (s.second_operator) rows.push(["Second reader", `${esc(s.second_operator)} — ${esc(s.second_result)}`]);
+    if (s.expert_operator) rows.push(["Expert", `${esc(s.expert_operator)} — ${esc(s.expert_result)}`]);
+    if (s.notes) rows.push(["Notes", esc(s.notes)]);
+  }
+  $("#finalTrail").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+  hide("#finalTrail", !rows.length);
+
+  // actions: one primary button per screen
+  const canApprove = st === "answered" && !reasons.length;
+  hide("#resApprove", !canApprove);
+  hide("#resSecond", !(st === "answered" && reasons.length));
+  hide("#resSecondAlt", !canApprove);
+  hide("#reopenBtn", !(st === "retake" && !s.second_operator));
+  hide("#nextBtn", st === "answered" || (st === "retake" && !s.second_operator));
+  hide("#editBtn", !(["answered", "done"].includes(st) && !s.second_operator));
+
+  // model details
+  hide("#whyModel", !hasModel);
+  if (hasModel) {
+    const top = Object.entries(s.ai_top3 || {}).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
+    $("#aiMeta").innerHTML = `
+      <dt>Engine</dt><dd>${s.ai_source === "model" ? `model ${esc(s.ai_model_version || "")}` : "interpretation rules"}</dd>
+      ${top ? `<dt>Top options</dt><dd>${top}</dd>` : ""}
+      <dt>Rules say</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>`;
+    $("#aiReasons").innerHTML = (s.ai_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
+  }
+}
+
+$("#resApprove").onclick = async () => {
+  const s = await send(`/api/scan/${current.scan_id}/approve`);
+  if (s) { toast("Result approved and saved ✓"); goNext(); }
+};
+const toSecond = async () => {
+  const s = await send(`/api/scan/${current.scan_id}/to-second`);
+  if (s) { toast("Sent to a second reader — another person will read it blind"); goNext(); }
+};
+$("#resSecond").onclick = toSecond;
+$("#resSecondAlt").onclick = toSecond;
+$("#editBtn").onclick = () => {
+  const s = current;
+  const v = { no: "neg", yes: "pos", unclear: "unc" }[s.human_detected] || null;
+  const list = (s.antibodies || []).map(([h, l]) => [h, l]);
+  startForm("edit", { v, list, h: null, l: null, rare: s.human_rare === "yes", why: s.human_reason || null, issue: null });
+};
+$("#reopenBtn").onclick = async () => {
+  const d = await send(`/api/scan/${current.scan_id}/reopen`);
+  if (!d) return;
+  toast(`${d.sample_id} is back in the queue`);
+  await refreshQueue();
+  openScan(d.scan_id);
+};
+$("#nextBtn").onclick = () => goNext();
+function goNext() {
+  current = null;
+  setReveal(null);
+  refreshQueue();
+}
 
 /* ---------------- going back ---------------- */
 function prevOf(id) {
@@ -235,94 +482,6 @@ function setPrev(btn, id) {
   btn.onclick = () => { if (p) openScan(p); };
 }
 
-async function submitHuman(detected, label = "") {
-  if (!current) return;
-  const body = {
-    detected, label, operator: opInput.value.trim(), other_text: $("#otherText").value.trim(),
-    seconds: Math.round((Date.now() - shownAt) / 1000),
-  };
-  const s = await api(`/api/scan/${current.scan_id}/human`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  current = null;
-  trail.push(s.scan_id);
-  queue = queue.filter((q) => q.scan_id !== s.scan_id);
-  renderQueue();
-  if (s.status === "retake") {                 // unusable image: no comparison, go to the next scan
-    toast(`${s.sample_id}: marked for photo retake`);
-    show("stateEmpty");
-    refreshQueue();
-    return;
-  }
-  showCompare(s);
-}
-
-/* ---------------- compare (left = human, right = computer) ---------------- */
-let compareScan = null;
-function showCompare(s) {
-  compareScan = s; current = null;
-  show("stateCompare");
-  $("#cmpScanId").textContent = s.scan_id;
-  $("#cmpSheetLine").textContent = sheetLine(s);
-  setPrev($("#prevBtn2"), s.scan_id);
-  $("#sheetBtn2").classList.toggle("hidden", !s.sheet_id);
-  const retake = s.status === "retake";
-  $("#retakeCard").classList.toggle("hidden", !retake);
-  $("#verdictCard").classList.toggle("hidden", retake);
-  $("#editReading").classList.toggle("hidden", retake);
-  $("#saveVerdict").textContent = s.status === "done" ? "Save changes" : "Save and go to next scan";
-  $("#cmpSample").textContent = s.sample_id;
-
-  setResult($("#humanResult"), s.human_label, s.human_other_text);
-  $("#humanMeta").innerHTML = `
-    <dt>Interpreter</dt><dd>${esc(s.operator || "—")}</dd>
-    <dt>Answer</dt><dd>${{ yes: "Positive", no: "Negative", unclear: "Unclear", retake: "Photo retake needed" }[s.human_detected] || "—"}</dd>
-    <dt>Time</dt><dd>${esc(s.human_at)}</dd>
-    ${s.human_edited ? `<dt>Edited</dt><dd class="edited">after the reveal — first answer: ${esc(s.human_first_text)}</dd>` : ""}`;
-  $("#humanImg").src = `/images/${s.image_file}`;
-
-  setResult($("#aiResult"), s.ai_label);
-  const conf = parseFloat(s.ai_confidence) || 0;
-  $("#confFill").style.width = "0";
-  requestAnimationFrame(() => setTimeout(() => $("#confFill").style.width = Math.round(conf * 100) + "%", 30));
-  $("#confText").textContent = `Confidence ${pct(conf)}`;
-  const top = Object.entries(s.ai_top3 || {}).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
-  $("#aiMeta").innerHTML = `
-    <dt>Engine</dt><dd>${s.ai_source === "model" ? `model ${esc(s.ai_model_version || "")}` : "interpretation rules"}</dd>
-    ${top ? `<dt>Top options</dt><dd>${top}</dd>` : ""}
-    <dt>Rules say</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>
-    <dt>Saved</dt><dd>${esc(s.scanned_at)}</dd>`;
-  $("#aiReasons").innerHTML = (s.ai_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
-  $("#aiImg").src = s.annotated;
-
-  const mb = $("#matchBadge");
-  if (s.status === "retake") { mb.className = "match-badge partial"; mb.textContent = "📷 Photo retake requested — not compared"; }
-  else if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ Full match"; }
-  else if (s.ai_label === "review" || s.human_label === "review") { mb.className = "match-badge partial"; mb.textContent = "⚠ One side sent it for review"; }
-  else { mb.className = "match-badge no"; mb.textContent = "✗ Mismatch — second reading recommended"; }
-
-  const sel = $("#finalLabel");
-  sel.innerHTML = Object.keys(LABELS).map((k) => `<option value="${k}">${esc(LABELS[k])}</option>`).join("");
-  sel.value = s.final_label || s.human_label;
-  $("#notes").value = s.notes || "";
-  verdictSel = s.verdict || (s.auto_match === "yes" ? "correct" : null);
-  markVerdict();
-}
-function markVerdict() {
-  $$(".pill").forEach((p) => p.classList.toggle("sel", p.dataset.verdict === verdictSel));
-  $("#saveVerdict").disabled = !verdictSel;
-}
-$$(".pill").forEach((p) => p.onclick = () => {
-  verdictSel = p.dataset.verdict;
-  if (verdictSel === "correct" && compareScan) $("#finalLabel").value = compareScan.ai_label;
-  markVerdict();
-});
-$("#humanImg").onclick = $("#aiImg").onclick = (e) => {
-  $("#lightboxImg").src = e.target.src; $("#lightbox").classList.remove("hidden");
-};
-$("#lightbox").onclick = () => $("#lightbox").classList.add("hidden");
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#lightbox").classList.add("hidden"); });
-
 /* ---------- desktop app integration (pywebview) ---------- */
 const desktop = () => window.pywebview && window.pywebview.api;
 [["#exportBtn", "report"], ["#exportFullBtn", "full"]].forEach(([sel, kind]) =>
@@ -335,17 +494,6 @@ const desktop = () => window.pywebview && window.pywebview.api;
 $("#inboxBtn").onclick = async () => {
   try { await api("/api/open-inbox", { method: "POST" }); }
   catch { const i = await api("/api/info"); toast(`Scans folder: ${i.inbox}`); }
-};
-$("#saveVerdict").onclick = async () => {
-  await api(`/api/scan/${compareScan.scan_id}/verdict`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ verdict: verdictSel, final_label: $("#finalLabel").value, notes: $("#notes").value }),
-  });
-  toast(compareScan.status === "done" ? "Changes saved ✓" : "Saved to the records file ✓");
-  if (!trail.includes(compareScan.scan_id)) trail.push(compareScan.scan_id);
-  compareScan = null; current = null;
-  show("stateEmpty");
-  refreshQueue();
 };
 
 /* ---------------- upload / drag-drop ---------------- */
@@ -361,12 +509,13 @@ async function uploadFiles(files) {
   toast(sheets.length ? `${sheets.length} sheet(s) cut into ${res.length} samples — the computer's results are saved`
                       : `${res.length} scan(s) received — the computer's result is saved`);
   await refreshQueue();
-  if (!current && res.length && $("#stateCompare").classList.contains("hidden")) openScan(res[0].scan_id);
+  if (!current && res.length) openScan(res[0].scan_id);
 }
 $("#fileInput").onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ""; };
 ["dragover", "dragenter"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); $("#dropZone").classList.add("over"); }));
 ["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); $("#dropZone").classList.remove("over"); }));
 document.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+
 
 /* ---------------- history ---------------- */
 let historyRows = [];
@@ -374,9 +523,9 @@ async function loadHistory() {
   const [rows, s] = await Promise.all([api("/api/records"), api("/api/stats")]);
   historyRows = rows;
   $("#kpis").innerHTML = [
-    ["Total scans", s.total, `${s.pending} pending · ${s.retake || 0} retake needed`],
-    ["Agreement human ↔ computer", pct(s.match_rate), `of ${s.answered} interpreted · target 90%`],
-    ["Computer correct (judged)", pct(s.correct_rate), "as marked by the interpreter"],
+    ["Total scans", s.total, `${s.pending} not read · ${s.second || 0} at second reader · ${s.retake || 0} repeat`],
+    ["Agreement reader ↔ model", pct(s.match_rate), `of ${s.answered} read · target 90%`],
+    ["Model matched the final result", pct(s.correct_rate), "after approval / second reading"],
     ["Average reading time", s.avg_seconds ? `${s.avg_seconds} s` : "–", "from image shown to answer"],
   ].map(([l, v, sub]) => `<div class="kpi"><div class="k-l">${l}</div><div class="k-v">${v}</div><div class="k-s">${sub}</div></div>`).join("");
   renderHistory();
@@ -384,19 +533,27 @@ async function loadHistory() {
 function renderHistory() {
   const q = $("#search").value.trim().toLowerCase(), f = $("#filter").value;
   const rows = historyRows.filter((r) =>
-    (!q || [r.sample_id, r.scan_id, r.operator, r.sheet_id].join(" ").toLowerCase().includes(q)) &&
-    (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") || (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake")));
-  const vt = { correct: "Correct", incorrect: "Incorrect", unsure: "Unsure" };
-  $("#historyBody").innerHTML = rows.map((r) => `
-    <tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
-      <td>${esc(r.scan_id)}</td><td>${r.sheet_id ? `${esc(r.sheet_id)} · <b>${esc(r.sheet_position)}</b>` : "—"}</td><td><b>${esc(r.sample_id)}</b></td><td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
-      <td>${r.status === "retake" ? '<span class="badge retake">Retake needed</span>' : r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>${r.human_edited ? ' <span class="edited" title="Changed after the reveal">✎</span>' : ""}` : '<span class="badge wait">Pending</span>'}</td>
-      <td>${r.ai_label ? `<bdi>${esc(labelText(r.ai_label))}</bdi>` : '<span class="muted">Hidden</span>'}</td>
-      <td>${r.ai_confidence ? pct(r.ai_confidence) : "—"}</td>
-      <td>${r.auto_match ? `<span class="badge ${r.auto_match}">${r.auto_match === "yes" ? "Match" : "Mismatch"}</span>` : "—"}</td>
-      <td>${esc(vt[r.verdict] || "—")}</td>
-      <td>${esc(r.final_text || "—")}</td>
-    </tr>`).join("") || `<tr><td colspan="11" class="muted">No data yet</td></tr>`;
+    (!q || [r.sample_id, r.scan_id, r.operator, r.second_operator, r.sheet_id].join(" ").toLowerCase().includes(q)) &&
+    (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") ||
+     (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake") ||
+     (f === "second" && ["second", "expert"].includes(r.status))));
+  const hiddenTxt = '<span class="muted">Hidden until final</span>';
+  $("#historyBody").innerHTML = rows.map((r) => {
+    const blind = ["second", "expert"].includes(r.status);
+    const [cls, txt] = STATUS[r.status] || ["", r.status];
+    const first = r.status === "pending" ? "—" : blind ? hiddenTxt
+      : `${esc(r.operator)}<div><bdi>${esc(r.human_result)}</bdi>${r.human_edited ? ' <span class="edited" title="Corrected after seeing the model">✎</span>' : ""}</div>`;
+    const model = r.status === "pending" ? "—" : blind ? hiddenTxt : r.status === "retake" ? '<span class="muted">Not shown</span>'
+      : `<bdi>${esc(modelText(r.ai_label))}</bdi> <span class="muted">${pct(r.ai_confidence)}</span>`;
+    const second = r.second_operator ? `${esc(r.second_operator)}<div><bdi>${esc(r.second_result)}</bdi></div>` +
+      (r.expert_operator ? `<div class="muted small">Expert ${esc(r.expert_operator)}: ${esc(r.expert_result)}</div>` : "") : "—";
+    return `<tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
+      <td>${r.sheet_id ? `${esc(r.sheet_id)} · <b>${esc(r.sheet_position)}</b>` : `<b>${esc(r.sample_id)}</b>`}<div class="muted small">${esc(r.scan_id)}</div></td>
+      <td>${esc(r.scanned_at)}</td><td>${first}</td><td>${model}</td><td>${second}</td>
+      <td>${["done", "retake"].includes(r.status) ? `<b><bdi>${esc(r.final_text)}</bdi></b>` : "—"}</td>
+      <td><span class="badge ${cls}">${txt}</span></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="7" class="muted">No data yet</td></tr>`;
   $$("#historyBody tr[data-id]").forEach((tr) => tr.onclick = () => {
     $$(".tab")[0].click(); openScan(tr.dataset.id);
   });
@@ -413,7 +570,6 @@ function requireManager() {
   mgr.classList.add("need"); mgr.focus(); toast("Please enter the lab manager's name to approve");
   return null;
 }
-const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 const accTxt = (m) => (m ? pct(m.accuracy) : "–");
 const statusTxt = { active: "Active", candidate: "Awaiting approval", retired: "Previous", rejected: "Rejected", superseded: "Superseded" };
 let modelPoll = null, lastModel = null;
@@ -548,13 +704,13 @@ async function openSheet(id, highlight) {
   sheetOpen = sh;
   $("#sheetTitle").textContent = id;
   $("#sheetImg").src = `/sheets/${id}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
-  const st = { pending: ["wait", "Pending"], answered: ["mid", "Read"], done: ["yes", "Done"], retake: ["retake", "Retake"] };
+  const st = STATUS;
   $("#sheetGrid").style.gridTemplateColumns = `repeat(${Math.min(+sh.layout.split("x")[1], 5)}, 1fr)`;
   $("#sheetGrid").innerHTML = sh.samples.map((x) => {
     const [cls, txt] = st[x.status] || ["", x.status];
     return `<button class="cell ${x.position === highlight ? "here" : ""}" data-id="${esc(x.scan_id)}">
       <b>${x.position}</b><span class="badge ${cls}">${txt}</span>
-      <small>${x.status === "pending" ? "&nbsp;" : esc(x.human_text)}</small></button>`;
+      <small>${esc(x.result) || "&nbsp;"}</small></button>`;
   }).join("");
   $$("#sheetGrid .cell").forEach((c) => c.onclick = () => { closeSheet(); $$(".tab")[0].click(); openScan(c.dataset.id); });
   $("#layoutSel").value = sh.layout;
@@ -569,7 +725,6 @@ $("#sheetClose").onclick = closeSheet;
 $("#sheetDlg").addEventListener("click", (e) => { if (e.target.id === "sheetDlg") closeSheet(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
 $("#sheetBtn").onclick = () => current && openSheet(current.sheet_id, +current.sheet_position);
-$("#sheetBtn2").onclick = () => compareScan && openSheet(compareScan.sheet_id, +compareScan.sheet_position);
 $("#resplitBtn").onclick = async () => {
   if (!sheetOpen) return;
   const r = await fetch(`/api/sheet/${sheetOpen.sheet_id}/resplit`, {
@@ -583,16 +738,6 @@ $("#resplitBtn").onclick = async () => {
   openSheet(sheetOpen.sheet_id, 1);
 };
 
-/* ---------------- undo retake ---------------- */
-$("#reopenBtn").onclick = async () => {
-  const r = await fetch(`/api/scan/${compareScan.scan_id}/reopen`, { method: "POST" });
-  const d = await r.json();
-  if (!r.ok) { toast(d.error || "Could not undo"); return; }
-  toast(`${d.sample_id} is back in the queue`);
-  compareScan = null;
-  await refreshQueue();
-  openScan(d.scan_id);
-};
 
 /* ---------------- init ---------------- */
 (async () => {

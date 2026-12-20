@@ -19,6 +19,15 @@ FIELDS = [
     # human
     "operator", "human_detected", "human_label", "human_other_text", "human_at",
     "human_edited", "human_first_label",
+    # details of the reading: antibodies (e.g. "M-K;G-L"), IgD/IgE suspicion,
+    # why "Unclear" (edge = borderline / bad = sample or photo not usable) and what is wrong
+    "human_antibodies", "human_rare", "human_reason", "human_issue",
+    # why the scan needs a second reader (empty = first reader may approve)
+    "route",
+    # second reader (blind to the first reading and to the model) and expert
+    "second_operator", "second_label", "second_result", "second_at", "second_seconds",
+    "expert_operator", "expert_label", "expert_result", "expert_at",
+    "ai_band",
     "human_seconds",
     # comparison + verdict
     "auto_match", "verdict", "final_label", "notes", "reviewed_at", "status",
@@ -26,11 +35,13 @@ FIELDS = [
 
 # label -> display text
 LABEL_TEXT = {
-    "negative": "No monoclonal protein",
+    "negative": "Negative",
     "G-K": "IgG κ", "G-L": "IgG λ", "A-K": "IgA κ", "A-L": "IgA λ",
     "M-K": "IgM κ", "M-L": "IgM λ",
-    "free-K": "Free κ light chain", "free-L": "Free λ light chain",
-    "biclonal": "Biclonal", "review": "Needs further review", "other": "Other",
+    "free-K": "κ only", "free-L": "λ only",
+    "G-none": "IgG, no light chain seen", "A-none": "IgA, no light chain seen",
+    "M-none": "IgM, no light chain seen",
+    "biclonal": "More than one antibody", "review": "Borderline finding", "other": "Other",
     "retake": "Photo retake needed",
 }
 
