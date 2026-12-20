@@ -47,10 +47,47 @@ def _cuts(profile: np.ndarray, start: int, end: int, n: int) -> list[int]:
     return cuts
 
 
-def split_sheet(img_bgr: np.ndarray, rows: int = 3, cols: int = 3, margin: float = 0.02):
+def _page_color(img_bgr: np.ndarray) -> np.ndarray:
+    """Colour of the empty page: median of a thin frame around the sheet."""
+    h, w = img_bgr.shape[:2]
+    b = max(4, int(0.01 * min(h, w)))
+    frame = np.concatenate([img_bgr[:b].reshape(-1, 3), img_bgr[-b:].reshape(-1, 3),
+                            img_bgr[:, :b].reshape(-1, 3), img_bgr[:, -b:].reshape(-1, 3)])
+    return np.median(frame, axis=0)
+
+
+# height / width of one sample picture on an IFE sheet (530 x 674 px at 600 DPI)
+SAMPLE_ASPECT = 674 / 530
+
+
+def tighten(img_bgr: np.ndarray, box, page=None, tol: float = 9.0, frac: float = 0.35,
+            aspect: float | None = SAMPLE_ASPECT):
+    """Shrink a cell box to the sample picture itself: the pixels that differ from
+    the empty page colour. Keeps the box when nothing clear is found.
+    The pale strip with the lane letters is close to the page colour, so the top
+    edge is set from the width and the known shape of a sample picture."""
+    x0, y0, x1, y1 = box
+    cell = img_bgr[y0:y1, x0:x1].astype(np.float32)
+    if page is None:
+        page = _page_color(img_bgr)
+    diff = np.abs(cell - page.astype(np.float32)).max(axis=2) > tol
+    rows = uniform_filter1d(diff.mean(axis=1), 3) > frac
+    cols = uniform_filter1d(diff.mean(axis=0), 3) > frac
+    if rows.sum() < 0.4 * len(rows) or cols.sum() < 0.4 * len(cols):
+        return box
+    ry, cx = np.where(rows)[0], np.where(cols)[0]
+    bx0, by0, bx1, by1 = x0 + int(cx[0]), y0 + int(ry[0]), x0 + int(cx[-1]) + 1, y0 + int(ry[-1]) + 1
+    if aspect and (by1 - by0) < aspect * (bx1 - bx0):
+        by0 = max(y0, int(round(by1 - aspect * (bx1 - bx0))))
+    return (bx0, by0, bx1, by1)
+
+
+def split_sheet(img_bgr: np.ndarray, rows: int = 3, cols: int = 3, margin: float = 0.02,
+                tight: bool = True):
     """Returns a list of dicts: position (1..rows*cols, row by row), box (x0,y0,x1,y1), image."""
     stain = stain_map(img_bgr)
     H, W = stain.shape
+    page = _page_color(img_bgr)
     row_prof = np.percentile(stain, 75, axis=1)
     col_prof = np.percentile(stain, 75, axis=0)
     thr_r = max(4.0, 0.25 * float(np.percentile(row_prof, 90)))
@@ -71,10 +108,43 @@ def split_sheet(img_bgr: np.ndarray, rows: int = 3, cols: int = 3, margin: float
             xa, xb = xs[c], xs[c + 1]
             my, mx = int(margin * (yb - ya)), int(margin * (xb - xa))
             box = (max(0, xa - mx), max(0, ya - my), min(W, xb + mx), min(H, yb + my))
+            if tight:
+                box = tighten(img_bgr, box, page)
             out.append({"position": pos, "row": r + 1, "col": c + 1, "box": box,
                         "image": img_bgr[box[1]:box[3], box[0]:box[2]].copy()})
             pos += 1
+    if tight and rows * cols > 1:
+        out = _regularize(img_bgr, out, rows, cols)
     return out
+
+
+def _regularize(img_bgr, cells, rows, cols):
+    """Samples on a sheet sit on a regular grid: line every box up with the median
+    edges of its column (left/right) and row (top/bottom), so one badly found
+    edge is corrected by the others."""
+    b = np.array([c["box"] for c in cells], float).reshape(rows, cols, 4)
+    x0 = np.median(b[:, :, 0], axis=0); x1 = np.median(b[:, :, 2], axis=0)
+    y0 = np.median(b[:, :, 1], axis=1); y1 = np.median(b[:, :, 3], axis=1)
+    w = np.median(x1 - x0); h = np.median(y1 - y0)
+    if SAMPLE_ASPECT and abs(h / w - SAMPLE_ASPECT) < 0.15:
+        h = SAMPLE_ASPECT * w                     # the known shape of a sample picture
+    # rows and columns are evenly spaced: fit a straight line through their centres
+    def even(c):
+        if len(c) < 3:
+            return c
+        i = np.arange(len(c))
+        return np.polyval(np.polyfit(i, c, 1), i)
+    xc, yc = even((x0 + x1) / 2), even((y0 + y1) / 2)
+    x0, x1, y0, y1 = xc - w / 2, xc + w / 2, yc - h / 2, yc + h / 2
+    for c in cells:
+        r, k = c["row"] - 1, c["col"] - 1
+        cx, cy = (x0[k] + x1[k]) / 2, (y0[r] + y1[r]) / 2
+        box = (int(round(cx - w / 2)), int(round(cy - h / 2)), int(round(cx + w / 2)), int(round(cy + h / 2)))
+        H, W = img_bgr.shape[:2]
+        box = (max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3]))
+        c["box"] = box
+        c["image"] = img_bgr[box[1]:box[3], box[0]:box[2]].copy()
+    return cells
 
 
 def draw_split(img_bgr: np.ndarray, cells, highlight: int | None = None) -> np.ndarray:

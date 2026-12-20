@@ -29,6 +29,7 @@ import webbrowser
 import cv2
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
+import model as gelmodel
 from gel_analyzer import analyze, draw
 from sheet import LAYOUTS, draw_split, split_sheet
 from retrain import ModelManager
@@ -163,24 +164,31 @@ def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
     cv2.imwrite(os.path.join(IMAGES, scan_id + ".png"), img)      # browser-friendly copy
 
     res = analyze(img)
-    cv2.imwrite(os.path.join(ANNOT, scan_id + ".png"), draw(img, res, caption=False))
     rl = rule_label(res)
     h_img, w_img = img.shape[:2]
     ai_label, conf, src, top3, ml, ver = rl, res.confidence, "rules", {}, "", "rules"
+    category, reasons = res.category, res.reasons
+    band = band_mark(res, ai_label, w_img, h_img)
+    annotated_img = draw(img, res, caption=False)
     gm = models.model
-    if gm is not None:
+    if gm is not None:          # the trained model decides; the rules are only a fallback
         ml, mconf, top3 = gm.predict(img)
         ai_label, conf, src, ver = ml, mconf, "model", models.active
+        category = "negative" if ml == "negative" else "monoclonal"
+        reasons = gelmodel.explain(img, ml, top3)
+        band = gelmodel.band_mark(img, ml)
+        annotated_img = gelmodel.draw(img, ml)
+    cv2.imwrite(os.path.join(ANNOT, scan_id + ".png"), annotated_img)
     row = dict(
         scan_id=scan_id, sheet_id=sheet_id, sheet_position=position,
         sample_id=sample_id or os.path.splitext(os.path.basename(path))[0],
         image_file=scan_id + ".png", original_file=orig, scanned_at=now(),
         computer_result=computer_text(ai_label),
-        ai_label=ai_label, ai_call=text(ai_label), ai_category=res.category,
+        ai_label=ai_label, ai_call=text(ai_label), ai_category=category,
         ai_confidence=round(conf, 3), ai_source=src, ai_rule_label=rl, ai_model_label=ml,
         ai_top3=json.dumps(top3, ensure_ascii=False), ai_model_version=ver,
-        ai_reasons=" | ".join(res.reasons), status="pending",
-        ai_band=json.dumps(band_mark(res, ai_label, w_img, h_img)),
+        ai_reasons=" | ".join(reasons), status="pending",
+        ai_band=json.dumps(band),
     )
     return store.add(row)
 

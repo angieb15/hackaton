@@ -455,7 +455,7 @@ function showResult(s) {
     $("#aiMeta").innerHTML = `
       <dt>Engine</dt><dd>${s.ai_source === "model" ? `model ${esc(s.ai_model_version || "")}` : "interpretation rules"}</dd>
       ${top ? `<dt>Top options</dt><dd>${top}</dd>` : ""}
-      <dt>Rules say</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>`;
+      ${s.ai_source === "model" ? "" : `<dt>Rules say</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>`}`;
     $("#aiReasons").innerHTML = (s.ai_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
   }
 }

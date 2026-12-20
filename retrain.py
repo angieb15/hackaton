@@ -32,9 +32,7 @@ from collections import Counter
 import cv2
 import joblib
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingClassifier
-
-from model import DEFAULT_MODEL, GelModel, extract_features
+from model import DEFAULT_MODEL, FEATURE_VERSION, GelModel, extract_features, fit, make_classifier
 
 TRAINABLE = {"negative", "G-K", "G-L", "A-K", "A-L", "M-K", "M-L", "free-K", "free-L"}
 GOLD_EVERY = 5               # 1 in 5 verified gels -> gold test set (20%)
@@ -63,7 +61,7 @@ def verified(rows):
 def evaluate(gm: GelModel | None, X, y) -> dict | None:
     if gm is None or len(y) == 0:
         return None
-    pred = gm.clf.predict(X).astype(str)
+    pred = gm.predict_X(X).astype(str)
     y = np.asarray(y).astype(str)
     pos = y != "negative"
     per_class = {}
@@ -137,6 +135,8 @@ class ModelManager:
     # ------------------------------------------------------------ data
     def _features(self, rows, progress_from, progress_to):
         cache = joblib.load(self.cache_path) if os.path.exists(self.cache_path) else {}
+        if cache.get("__features__") != FEATURE_VERSION:      # features changed -> measure again
+            cache = {"__features__": FEATURE_VERSION}
         X, keep = [], []
         for i, r in enumerate(rows):
             sid = r["scan_id"]
@@ -197,7 +197,7 @@ class ModelManager:
             n_base = 0
             if os.path.exists(BASE_FEATURES):
                 b = np.load(BASE_FEATURES, allow_pickle=False)
-                parts_X.append(b["X"]); parts_y.append(b["y"].astype(str)); parts_w.append(np.ones(len(b["y"])))
+                parts_X.append(b["X"].astype(np.float32)); parts_y.append(b["y"].astype(str)); parts_w.append(np.ones(len(b["y"])))
                 n_base = len(b["y"])
             if len(yl):
                 parts_X.append(Xl); parts_y.append(yl); parts_w.append(wl)
@@ -208,9 +208,7 @@ class ModelManager:
                 raise RuntimeError("At least two diagnosis types are needed to train")
 
             self.state.update(stage="Training new model", progress=0.7)
-            clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.08,
-                                                 class_weight="balanced", random_state=0)
-            clf.fit(X, y, sample_weight=w)
+            clf = fit(make_classifier(), X, y, sample_weight=w)
             cand = GelModel(clf, sorted(set(map(str, y))))
 
             self.state.update(stage="Comparing with the active model on the fixed test set", progress=0.9)
