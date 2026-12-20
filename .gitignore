@@ -1,0 +1,16 @@
+# generated synthetic datasets (recreate with: python synthetic_gels.py)
+data/
+# runtime data of the station (scans, patient-related records)
+storage/
+inbox/
+results/
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+# secrets
+.env
+.env.*
+# OS
+.DS_Store

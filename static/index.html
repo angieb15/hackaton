@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Second Look · עמדת פענוח</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><rect x="3" y="5" width="5" height="22" rx="2"/><rect x="11" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="19" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="18" y="15" width="7" height="3" rx="1.5" class="hot"/><rect x="2" y="15" width="7" height="3" rx="1.5" class="hot"/></svg>
+    </div>
+    <div>
+      <div class="brand-name">Second Look</div>
+      <div class="brand-sub">עמדת פענוח אימונופיקסציה</div>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-view="read" role="tab">פענוח</button>
+    <button class="tab" data-view="history" role="tab">היסטוריה ונתונים</button>
+  </nav>
+  <div class="top-actions">
+    <div class="chip" id="chipPending" title="סריקות שממתינות לפענוח"><span class="dot"></span><b id="statPending">0</b> ממתינות</div>
+    <div class="chip" id="chipMatch" title="שיעור התאמה בין המפענח למחשב">התאמה <b id="statMatch">–</b></div>
+    <div class="chip subtle" id="chipEngine">מנוע: <b id="statEngine">–</b></div>
+    <label class="operator">
+      <span>מפענח/ת</span>
+      <input id="operator" placeholder="שם / מס׳ עובד" autocomplete="off">
+    </label>
+    <label class="btn ghost" id="uploadBtn">
+      <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
+      העלאת סריקה
+      <input type="file" id="fileInput" accept="image/*,.tif,.tiff" multiple hidden>
+    </label>
+  </div>
+</header>
+
+<!-- ======================= READ VIEW ======================= -->
+<main id="view-read" class="view">
+  <aside class="queue">
+    <div class="queue-head">
+      <h2>תור סריקות</h2>
+      <span class="muted" id="queueCount"></span>
+    </div>
+    <ol id="queueList" class="queue-list"></ol>
+    <div class="queue-empty muted" id="queueEmpty">אין סריקות ממתינות</div>
+  </aside>
+
+  <section class="stage">
+    <!-- empty state -->
+    <div id="stateEmpty" class="state empty-state">
+      <div class="drop" id="dropZone">
+        <svg viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="4"/><path d="M14 30l7-8 6 6 4-4 5 6"/><circle cx="32" cy="18" r="3"/></svg>
+        <h3>ממתין לסריקה</h3>
+        <p>סריקה חדשה תופיע כאן אוטומטית ברגע שהמכשיר שומר אותה בתיקיית <code>inbox</code>.<br>אפשר גם לגרור תמונה לכאן או ללחוץ "העלאת סריקה".</p>
+      </div>
+    </div>
+
+    <!-- reading state -->
+    <div id="stateRead" class="state hidden">
+      <div class="stage-head">
+        <div>
+          <div class="eyebrow">סריקה <span id="scanId"></span></div>
+          <h1 id="sampleId">—</h1>
+          <div class="muted small" id="scanTime"></div>
+        </div>
+        <div class="blind-note">
+          <svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 5.1A10 10 0 0112 5c5 0 9 4.5 10 7-.4 1-1.2 2.3-2.4 3.5M6.2 6.2C4.2 7.6 2.7 9.6 2 12c1 2.5 5 7 10 7 1.7 0 3.2-.5 4.6-1.2"/></svg>
+          הזיהוי של המחשב כבר נשמר, ויוצג רק אחרי שתזינו את הפענוח שלכם
+        </div>
+      </div>
+
+      <div class="viewer-wrap">
+        <div class="viewer" id="viewer" tabindex="0" aria-label="תמונת הג׳ל. גלגלת לזום, גרירה להזזה">
+          <img id="gelImg" alt="תמונת הג׳ל" draggable="false">
+          <div class="guide" id="guide"></div>
+          <div class="zoom-badge" id="zoomBadge">100%</div>
+        </div>
+        <div class="toolbar">
+          <div class="tgroup">
+            <button class="icon" id="zoomIn" title="זום אין (+)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg></button>
+            <button class="icon" id="zoomOut" title="זום אאוט (−)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button>
+            <button class="icon" id="zoomFit" title="התאמה למסך (0)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+          </div>
+          <div class="tgroup sliders">
+            <label>ניגודיות <input type="range" id="contrast" min="50" max="300" value="100"></label>
+            <label>בהירות <input type="range" id="brightness" min="50" max="160" value="100"></label>
+          </div>
+          <div class="tgroup">
+            <label class="toggle"><input type="checkbox" id="guideToggle" checked> קו יישור אופקי</label>
+            <label class="toggle"><input type="checkbox" id="invertToggle"> היפוך צבעים</label>
+            <button class="link" id="resetFilters">איפוס</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="decide">
+        <button class="big yes" id="btnYes">
+          <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>
+          <span><b>מזהה</b><small>קיים פס מונוקלונלי</small></span>
+        </button>
+        <button class="big no" id="btnNo">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          <span><b>לא מזהה</b><small>מריחה פוליקלונלית בלבד</small></span>
+        </button>
+      </div>
+      <div class="decide-sub"><button class="link" id="btnUnclear">לא חד-משמעי — להעביר לבדיקה נוספת</button></div>
+    </div>
+
+    <!-- compare state -->
+    <div id="stateCompare" class="state hidden">
+      <div class="stage-head">
+        <div>
+          <div class="eyebrow">השוואה · סריקה <span id="cmpScanId"></span></div>
+          <h1 id="cmpSample">—</h1>
+        </div>
+        <div id="matchBadge" class="match-badge"></div>
+      </div>
+
+      <div class="compare">
+        <article class="side human">
+          <div class="side-head"><span class="tag">צד שמאל</span><h3>הזיהוי הידני</h3></div>
+          <div class="result" id="humanResult"></div>
+          <dl class="meta" id="humanMeta"></dl>
+          <div class="thumb"><img id="humanImg" alt="הסריקה המקורית"></div>
+        </article>
+        <div class="vs" aria-hidden="true">VS</div>
+        <article class="side ai">
+          <div class="side-head"><span class="tag">צד ימין</span><h3>הזיהוי של המחשב</h3></div>
+          <div class="result" id="aiResult"></div>
+          <div class="conf"><div class="conf-bar"><i id="confFill"></i></div><span id="confText"></span></div>
+          <dl class="meta" id="aiMeta"></dl>
+          <ul class="reasons" id="aiReasons"></ul>
+          <div class="thumb"><img id="aiImg" alt="הסריקה עם סימון הפסים שזוהו"></div>
+        </article>
+      </div>
+
+      <div class="verdict card">
+        <h3>האם זיהוי המחשב צלח?</h3>
+        <div class="verdict-btns">
+          <button class="pill ok" data-verdict="correct">✓ הזיהוי נכון</button>
+          <button class="pill bad" data-verdict="incorrect">✗ הזיהוי שגוי</button>
+          <button class="pill" data-verdict="unsure">לא בטוח/ה</button>
+        </div>
+        <div class="verdict-row">
+          <label>האבחנה הסופית (משמשת לאימון המודל)
+            <select id="finalLabel"></select>
+          </label>
+          <label class="grow">הערות
+            <input id="notes" placeholder="אופציונלי">
+          </label>
+        </div>
+        <div class="verdict-actions">
+          <button class="btn primary" id="saveVerdict" disabled>שמירה ומעבר לסריקה הבאה</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= HISTORY VIEW ======================= -->
+<main id="view-history" class="view hidden">
+  <section class="kpis" id="kpis"></section>
+  <section class="card table-card">
+    <div class="table-head">
+      <h2>כל הסריקות</h2>
+      <div class="table-tools">
+        <input id="search" placeholder="חיפוש לפי מזהה דגימה / מפענח">
+        <select id="filter">
+          <option value="">הכול</option>
+          <option value="match">התאמה</option>
+          <option value="mismatch">אי-התאמה</option>
+          <option value="pending">ממתינות</option>
+        </select>
+        <a class="btn primary" href="/api/export.csv">
+          <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+          ייצוא CSV
+        </a>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr>
+          <th>סריקה</th><th>דגימה</th><th>זמן</th><th>מפענח</th>
+          <th>זיהוי ידני</th><th>זיהוי מחשב</th><th>ביטחון</th><th>התאמה</th><th>שיפוט</th><th>אבחנה סופית</th>
+        </tr></thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= CHOOSE DIALOG ======================= -->
+<div class="overlay hidden" id="chooseDlg" role="dialog" aria-modal="true" aria-labelledby="chooseTitle">
+  <div class="dialog">
+    <button class="close" id="chooseClose" aria-label="סגירה">×</button>
+    <h2 id="chooseTitle">בחרו את הצירוף שזיהיתם</h2>
+    <p class="muted">שרשרת כבדה + שרשרת קלה באותו גובה בג׳ל</p>
+
+    <div class="step">
+      <div class="step-n">1</div>
+      <div class="step-body">
+        <h4>שרשרת כבדה</h4>
+        <div class="opts" id="heavyOpts">
+          <button class="opt" data-h="G"><b>IgG</b><small>γ</small></button>
+          <button class="opt" data-h="A"><b>IgA</b><small>α</small></button>
+          <button class="opt" data-h="M"><b>IgM</b><small>μ</small></button>
+          <button class="opt" data-h="free"><b>ללא</b><small>שרשרת קלה חופשית</small></button>
+        </div>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-n">2</div>
+      <div class="step-body">
+        <h4>שרשרת קלה</h4>
+        <div class="opts" id="lightOpts">
+          <button class="opt" data-l="K"><b>κ</b><small>Kappa</small></button>
+          <button class="opt" data-l="L"><b>λ</b><small>Lambda</small></button>
+        </div>
+      </div>
+    </div>
+
+    <details class="other">
+      <summary>מקרה מיוחד: ביקלונלי / אחר</summary>
+      <div class="other-body">
+        <button class="opt wide" data-special="biclonal"><b>ביקלונלי</b><small>שני צירופים שונים</small></button>
+        <input id="otherText" placeholder="פירוט (למשל: IgG κ + IgA λ)">
+      </div>
+    </details>
+
+    <div class="choose-foot">
+      <div class="preview">הזיהוי שלכם: <b id="choicePreview">—</b></div>
+      <button class="btn primary" id="confirmChoice" disabled>אישור הזיהוי</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,324 @@
+/* Second Look – interpretation station front-end (no external libraries) */
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+let LABELS = {};
+let queue = [];
+let current = null;        // scan being read
+let shownAt = 0;           // for measuring reading time
+let choice = { h: null, l: null, special: null };
+let verdictSel = null;
+const LATIN = new Set(["G-K","G-L","A-K","A-L","M-K","M-L"]);
+
+/* ---------------- helpers ---------------- */
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  return r.json();
+}
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 2600);
+}
+const labelText = (l) => LABELS[l] || l || "—";
+const pct = (v) => (v === null || v === undefined || v === "") ? "–" : Math.round(v * 100) + "%";
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function setResult(el, label, extra) {
+  el.textContent = labelText(label) + (extra ? ` · ${extra}` : "");
+  el.classList.toggle("he", !LATIN.has(label));
+}
+function show(state) {
+  ["stateEmpty", "stateRead", "stateCompare"].forEach((id) => $("#" + id).classList.toggle("hidden", id !== state));
+}
+
+/* ---------------- operator ---------------- */
+const opInput = $("#operator");
+opInput.value = localStorage.getItem("sl_operator") || "";
+opInput.addEventListener("input", () => { localStorage.setItem("sl_operator", opInput.value.trim()); opInput.classList.remove("need"); });
+function requireOperator() {
+  if (opInput.value.trim()) return true;
+  opInput.classList.add("need"); opInput.focus(); toast("נא להזין שם מפענח/ת לפני הפענוח");
+  return false;
+}
+
+/* ---------------- tabs ---------------- */
+$$(".tab").forEach((b) => b.addEventListener("click", () => {
+  $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
+  $("#view-read").classList.toggle("hidden", b.dataset.view !== "read");
+  $("#view-history").classList.toggle("hidden", b.dataset.view !== "history");
+  if (b.dataset.view === "history") loadHistory();
+}));
+
+/* ---------------- queue + polling ---------------- */
+async function refreshQueue() {
+  try {
+    const q = await api("/api/queue");
+    const known = new Set(queue.map((x) => x.scan_id));
+    const fresh = q.pending.filter((x) => !known.has(x.scan_id));
+    queue = q.pending;
+    renderQueue();
+    $("#statEngine").textContent = q.model ? "מודל מאומן" : "כללים";
+    const idle = !current && $("#stateCompare").classList.contains("hidden");
+    if (idle) {
+      queue.length ? openScan(queue[0].scan_id) : show("stateEmpty");   // new scan opens by itself
+    } else if (fresh.length && refreshQueue.ready) {
+      toast(`התקבלה סריקה חדשה: ${fresh[0].sample_id}`);
+    }
+    refreshQueue.ready = true;
+    refreshStats();
+  } catch (e) { console.warn(e); }
+}
+function renderQueue() {
+  $("#statPending").textContent = queue.length;
+  $("#chipPending").classList.toggle("live", queue.length > 0);
+  $("#queueCount").textContent = queue.length ? `${queue.length}` : "";
+  $("#queueEmpty").classList.toggle("hidden", queue.length > 0);
+  $("#queueList").innerHTML = queue.map((s) => `
+    <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""}">
+      <div class="q-id">${esc(s.sample_id)}</div>
+      <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
+    </li>`).join("");
+  $$("#queueList li").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
+}
+async function refreshStats() {
+  const s = await api("/api/stats");
+  $("#statMatch").textContent = pct(s.match_rate);
+}
+
+/* ---------------- open a scan ---------------- */
+async function openScan(id) {
+  const s = await api(`/api/scan/${id}`);
+  if (s.human_label) { showCompare(s); return; }
+  current = s;
+  $("#scanId").textContent = s.scan_id;
+  $("#sampleId").textContent = s.sample_id;
+  $("#scanTime").textContent = `נסרק ${s.scanned_at}`;
+  show("stateRead");
+  loadImage(`/images/${s.image_file}`);
+  shownAt = Date.now();
+  renderQueue();
+}
+
+/* ---------------- zoom / pan viewer ---------------- */
+const viewer = $("#viewer"), img = $("#gelImg"), guide = $("#guide");
+const V = { s: 1, x: 0, y: 0, fit: 1 };
+function applyT() {
+  img.style.transform = `translate(${V.x}px,${V.y}px) scale(${V.s})`;
+  $("#zoomBadge").textContent = Math.round((V.s / V.fit) * 100) + "%";
+  viewer.classList.toggle("pixel", V.s > 3);
+}
+function fit() {
+  const W = viewer.clientWidth, H = viewer.clientHeight;
+  const iw = img.naturalWidth || 1, ih = img.naturalHeight || 1;
+  V.fit = V.s = Math.min(W / iw, H / ih) * 0.96;
+  V.x = (W - iw * V.s) / 2; V.y = (H - ih * V.s) / 2; applyT();
+}
+function zoomAt(f, cx, cy) {
+  const ns = Math.min(Math.max(V.s * f, V.fit * 0.5), V.fit * 12);
+  const k = ns / V.s;
+  V.x = cx - (cx - V.x) * k; V.y = cy - (cy - V.y) * k; V.s = ns; applyT();
+}
+function loadImage(src) { img.onload = fit; img.src = src; resetFilters(); }
+viewer.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = viewer.getBoundingClientRect();
+  zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+let drag = null;
+viewer.addEventListener("pointerdown", (e) => { drag = { x: e.clientX - V.x, y: e.clientY - V.y }; viewer.setPointerCapture(e.pointerId); viewer.classList.add("dragging"); });
+viewer.addEventListener("pointermove", (e) => {
+  const r = viewer.getBoundingClientRect();
+  if ($("#guideToggle").checked) { guide.style.display = "block"; guide.style.top = (e.clientY - r.top) + "px"; }
+  if (!drag) return;
+  V.x = e.clientX - drag.x; V.y = e.clientY - drag.y; applyT();
+});
+viewer.addEventListener("pointerup", () => { drag = null; viewer.classList.remove("dragging"); });
+viewer.addEventListener("pointerleave", () => { guide.style.display = "none"; });
+viewer.addEventListener("dblclick", (e) => { const r = viewer.getBoundingClientRect(); zoomAt(2, e.clientX - r.left, e.clientY - r.top); });
+const center = () => [viewer.clientWidth / 2, viewer.clientHeight / 2];
+$("#zoomIn").onclick = () => zoomAt(1.3, ...center());
+$("#zoomOut").onclick = () => zoomAt(1 / 1.3, ...center());
+$("#zoomFit").onclick = fit;
+window.addEventListener("resize", () => { if (!$("#stateRead").classList.contains("hidden")) fit(); });
+function applyFilters() {
+  const c = $("#contrast").value, b = $("#brightness").value, inv = $("#invertToggle").checked ? 1 : 0;
+  img.style.filter = `contrast(${c}%) brightness(${b}%) invert(${inv})`;
+}
+function resetFilters() { $("#contrast").value = 100; $("#brightness").value = 100; $("#invertToggle").checked = false; applyFilters(); }
+["contrast", "brightness", "invertToggle"].forEach((id) => $("#" + id).addEventListener("input", applyFilters));
+$("#resetFilters").onclick = resetFilters;
+document.addEventListener("keydown", (e) => {
+  if ($("#stateRead").classList.contains("hidden") || !$("#chooseDlg").classList.contains("hidden")) return;
+  if (["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+  if (e.key === "+" || e.key === "=") $("#zoomIn").click();
+  if (e.key === "-") $("#zoomOut").click();
+  if (e.key === "0") fit();
+});
+
+/* ---------------- human answer ---------------- */
+$("#btnYes").onclick = () => { if (requireOperator()) openChoose(); };
+$("#btnNo").onclick = () => { if (requireOperator()) submitHuman("no"); };
+$("#btnUnclear").onclick = () => { if (requireOperator()) submitHuman("unclear"); };
+
+function openChoose() {
+  choice = { h: null, l: null, special: null };
+  $$(".opt").forEach((o) => o.classList.remove("sel"));
+  $("#otherText").value = ""; $(".other").open = false;
+  updateChoice();
+  $("#chooseDlg").classList.remove("hidden");
+}
+function closeChoose() { $("#chooseDlg").classList.add("hidden"); }
+$("#chooseClose").onclick = closeChoose;
+$("#chooseDlg").addEventListener("click", (e) => { if (e.target.id === "chooseDlg") closeChoose(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeChoose(); });
+$$("#heavyOpts .opt").forEach((b) => b.onclick = () => { choice.h = b.dataset.h; choice.special = null; updateChoice(); });
+$$("#lightOpts .opt").forEach((b) => b.onclick = () => { choice.l = b.dataset.l; choice.special = null; updateChoice(); });
+$$("[data-special]").forEach((b) => b.onclick = () => { choice = { h: null, l: null, special: b.dataset.special }; updateChoice(); });
+function choiceLabel() {
+  if (choice.special) return choice.special;
+  if (!choice.h || !choice.l) return null;
+  return choice.h === "free" ? `free-${choice.l}` : `${choice.h}-${choice.l}`;
+}
+function updateChoice() {
+  $$("#heavyOpts .opt").forEach((o) => o.classList.toggle("sel", o.dataset.h === choice.h));
+  $$("#lightOpts .opt").forEach((o) => o.classList.toggle("sel", o.dataset.l === choice.l));
+  $$("[data-special]").forEach((o) => o.classList.toggle("sel", o.dataset.special === choice.special));
+  const l = choiceLabel();
+  $("#choicePreview").textContent = l ? labelText(l) : "—";
+  $("#confirmChoice").disabled = !l;
+}
+$("#confirmChoice").onclick = () => { const l = choiceLabel(); if (l) { closeChoose(); submitHuman("yes", l); } };
+
+async function submitHuman(detected, label = "") {
+  if (!current) return;
+  const body = {
+    detected, label, operator: opInput.value.trim(), other_text: $("#otherText").value.trim(),
+    seconds: Math.round((Date.now() - shownAt) / 1000),
+  };
+  const s = await api(`/api/scan/${current.scan_id}/human`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  current = null;
+  queue = queue.filter((q) => q.scan_id !== s.scan_id);
+  renderQueue();
+  showCompare(s);
+}
+
+/* ---------------- compare (left = human, right = computer) ---------------- */
+let compareScan = null;
+function showCompare(s) {
+  compareScan = s;
+  show("stateCompare");
+  $("#cmpScanId").textContent = s.scan_id;
+  $("#cmpSample").textContent = s.sample_id;
+
+  setResult($("#humanResult"), s.human_label, s.human_other_text);
+  $("#humanMeta").innerHTML = `
+    <dt>מפענח/ת</dt><dd>${esc(s.operator || "—")}</dd>
+    <dt>תשובה</dt><dd>${{ yes: "מזהה", no: "לא מזהה", unclear: "לא חד-משמעי" }[s.human_detected] || "—"}</dd>
+    <dt>זמן</dt><dd>${esc(s.human_at)}</dd>`;
+  $("#humanImg").src = `/images/${s.image_file}`;
+
+  setResult($("#aiResult"), s.ai_label);
+  const conf = parseFloat(s.ai_confidence) || 0;
+  $("#confFill").style.width = "0";
+  requestAnimationFrame(() => setTimeout(() => $("#confFill").style.width = Math.round(conf * 100) + "%", 30));
+  $("#confText").textContent = `ביטחון ${pct(conf)}`;
+  const top = Object.entries(s.ai_top3 || {}).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
+  $("#aiMeta").innerHTML = `
+    <dt>מנוע</dt><dd>${s.ai_source === "model" ? "מודל מאומן" : "כללי פענוח"}</dd>
+    ${top ? `<dt>אפשרויות</dt><dd>${top}</dd>` : ""}
+    <dt>כללי פענוח</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>
+    <dt>נשמר</dt><dd>${esc(s.scanned_at)}</dd>`;
+  $("#aiReasons").innerHTML = (s.ai_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("");
+  $("#aiImg").src = s.annotated;
+
+  const mb = $("#matchBadge");
+  if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ התאמה מלאה"; }
+  else if (s.ai_label === "review" || s.human_label === "review") { mb.className = "match-badge partial"; mb.textContent = "⚠ אחד הצדדים העביר לבדיקה"; }
+  else { mb.className = "match-badge no"; mb.textContent = "✗ אי-התאמה — מומלץ פענוח נוסף"; }
+
+  const sel = $("#finalLabel");
+  sel.innerHTML = Object.keys(LABELS).map((k) => `<option value="${k}">${esc(LABELS[k])}</option>`).join("");
+  sel.value = s.final_label || s.human_label;
+  $("#notes").value = s.notes || "";
+  verdictSel = s.verdict || (s.auto_match === "yes" ? "correct" : null);
+  markVerdict();
+}
+function markVerdict() {
+  $$(".pill").forEach((p) => p.classList.toggle("sel", p.dataset.verdict === verdictSel));
+  $("#saveVerdict").disabled = !verdictSel;
+}
+$$(".pill").forEach((p) => p.onclick = () => {
+  verdictSel = p.dataset.verdict;
+  if (verdictSel === "correct" && compareScan) $("#finalLabel").value = compareScan.ai_label;
+  markVerdict();
+});
+$("#humanImg").onclick = $("#aiImg").onclick = (e) => window.open(e.target.src, "_blank");
+$("#saveVerdict").onclick = async () => {
+  await api(`/api/scan/${compareScan.scan_id}/verdict`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict: verdictSel, final_label: $("#finalLabel").value, notes: $("#notes").value }),
+  });
+  toast("נשמר בקובץ הנתונים ✓");
+  compareScan = null; current = null;
+  show("stateEmpty");
+  refreshQueue();
+};
+
+/* ---------------- upload / drag-drop ---------------- */
+async function uploadFiles(files) {
+  const fd = new FormData();
+  [...files].forEach((f) => fd.append("file", f));
+  toast("מנתח את הסריקה…");
+  const res = await api("/api/upload", { method: "POST", body: fd });
+  toast(`נקלטו ${res.length} סריקות — הזיהוי של המחשב נשמר`);
+  await refreshQueue();
+  if (!current && res.length && $("#stateCompare").classList.contains("hidden")) openScan(res[0].scan_id);
+}
+$("#fileInput").onchange = (e) => { if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ""; };
+["dragover", "dragenter"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); $("#dropZone").classList.add("over"); }));
+["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); $("#dropZone").classList.remove("over"); }));
+document.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
+
+/* ---------------- history ---------------- */
+let historyRows = [];
+async function loadHistory() {
+  const [rows, s] = await Promise.all([api("/api/records"), api("/api/stats")]);
+  historyRows = rows;
+  $("#kpis").innerHTML = [
+    ["סה״כ סריקות", s.total, `${s.pending} ממתינות`],
+    ["שיעור התאמה ידני ↔ מחשב", pct(s.match_rate), `מתוך ${s.answered} שפוענחו · יעד 90%`],
+    ["זיהוי מחשב נכון (לפי שיפוט)", pct(s.correct_rate), "לפי סימון המפענח"],
+    ["זמן פענוח ממוצע", s.avg_seconds ? `${s.avg_seconds} שנ׳` : "–", "מהצגת התמונה עד תשובה"],
+  ].map(([l, v, sub]) => `<div class="kpi"><div class="k-l">${l}</div><div class="k-v">${v}</div><div class="k-s">${sub}</div></div>`).join("");
+  renderHistory();
+}
+function renderHistory() {
+  const q = $("#search").value.trim().toLowerCase(), f = $("#filter").value;
+  const rows = historyRows.filter((r) =>
+    (!q || [r.sample_id, r.scan_id, r.operator].join(" ").toLowerCase().includes(q)) &&
+    (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") || (f === "pending" && r.status === "pending")));
+  const vt = { correct: "נכון", incorrect: "שגוי", unsure: "לא בטוח" };
+  $("#historyBody").innerHTML = rows.map((r) => `
+    <tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
+      <td>${esc(r.scan_id)}</td><td><b>${esc(r.sample_id)}</b></td><td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
+      <td>${r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>` : '<span class="badge wait">ממתין</span>'}</td>
+      <td>${r.ai_label ? `<bdi>${esc(labelText(r.ai_label))}</bdi>` : '<span class="muted">מוסתר</span>'}</td>
+      <td>${r.ai_confidence ? pct(r.ai_confidence) : "—"}</td>
+      <td>${r.auto_match ? `<span class="badge ${r.auto_match}">${r.auto_match === "yes" ? "התאמה" : "אי-התאמה"}</span>` : "—"}</td>
+      <td>${esc(vt[r.verdict] || "—")}</td>
+      <td>${esc(r.final_text || "—")}</td>
+    </tr>`).join("") || `<tr><td colspan="10" class="muted">אין נתונים עדיין</td></tr>`;
+  $$("#historyBody tr[data-id]").forEach((tr) => tr.onclick = () => {
+    $$(".tab")[0].click(); openScan(tr.dataset.id);
+  });
+}
+$("#search").oninput = renderHistory;
+$("#filter").onchange = renderHistory;
+
+/* ---------------- init ---------------- */
+(async () => {
+  LABELS = await api("/api/labels");
+  await refreshQueue();
+  setInterval(refreshQueue, 2500);
+})();
