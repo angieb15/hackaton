@@ -61,6 +61,18 @@ store = Store(os.path.join(STORAGE, "records.csv"))
 model = GelModel.load()
 app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
 
+# the page polls /api/queue and /api/stats every few seconds - keep them out of the terminal
+import logging  # noqa: E402
+
+
+class _QuietPolling(logging.Filter):
+    def filter(self, record):
+        msg = record.getMessage()
+        return not ("/api/queue" in msg or "/api/stats" in msg)
+
+
+logging.getLogger("werkzeug").addFilter(_QuietPolling())
+
 
 def rule_label(res):
     if res.category == "negative":
