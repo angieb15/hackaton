@@ -561,10 +561,64 @@ def model_settings():
     return jsonify(ok=True, threshold=models.reg["threshold"])
 
 
+# --------------------------------------------------------------------------- #
+# export: a short, readable report for the lab + the full technical file
+# --------------------------------------------------------------------------- #
+REPORT_COLUMNS = ["Test set", "Sample", "Date & time", "Interpreter",
+                  "Lab worker result", "Computer result", "Final result", "Notes"]
+
+
+def report_rows():
+    rows = store.all()
+    per_sheet = {}
+    for r in rows:
+        if r["sheet_id"]:
+            per_sheet[r["sheet_id"]] = per_sheet.get(r["sheet_id"], 0) + 1
+    out = []
+    for r in rows:
+        read = r["status"] != "pending"
+        if r["sheet_id"]:
+            sample = f"{r['sheet_position']}/{per_sheet[r['sheet_id']]}"
+        else:
+            sample = r["sample_id"]
+        human = r["human_result"] or _human_text(r["human_label"], r["human_other_text"]) if read else "Not read yet"
+        final = r["final_result"] or (text(r["final_label"]) if r["final_label"] else "")
+        out.append({
+            "Test set": r["sheet_id"] or "—",
+            "Sample": sample,
+            "Date & time": r["scanned_at"],
+            "Interpreter": r["operator"],
+            "Lab worker result": human,
+            # blinding also holds in the file: no computer answer before the human read it
+            "Computer result": (r["computer_result"] or text(r["ai_label"])) if read else "Hidden until read",
+            "Final result": final if r["status"] in ("done", "retake") else "",
+            "Notes": r["notes"],
+        })
+    return out
+
+
+def write_report(path):
+    import csv
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:      # BOM: Excel shows Hebrew correctly
+        w = csv.DictWriter(f, fieldnames=REPORT_COLUMNS)
+        w.writeheader()
+        w.writerows(report_rows())
+
+
 @app.get("/api/export.csv")
 def export():
+    tmp = os.path.join(STORAGE, "_report.csv")
+    write_report(tmp)
+    resp = send_file(tmp, as_attachment=True, mimetype="text/csv",
+                     download_name=f"second_look_report_{time.strftime('%Y%m%d_%H%M')}.csv")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/api/export-full.csv")
+def export_full():
     return send_file(store.path, as_attachment=True,
-                     download_name=f"second_look_{time.strftime('%Y%m%d_%H%M')}.csv")
+                     download_name=f"second_look_full_data_{time.strftime('%Y%m%d_%H%M')}.csv")
 
 
 if __name__ == "__main__":

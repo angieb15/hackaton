@@ -325,12 +325,13 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#lightb
 
 /* ---------- desktop app integration (pywebview) ---------- */
 const desktop = () => window.pywebview && window.pywebview.api;
-$("#exportBtn").addEventListener("click", async (e) => {
-  if (!desktop()) return;                       // in a browser: normal download
-  e.preventDefault();
-  const r = await window.pywebview.api.export_csv();
-  if (r && r.ok) toast(`File saved: ${r.path}`);
-});
+[["#exportBtn", "report"], ["#exportFullBtn", "full"]].forEach(([sel, kind]) =>
+  $(sel).addEventListener("click", async (e) => {
+    if (!desktop()) return;                     // in a browser: normal download
+    e.preventDefault();
+    const r = await window.pywebview.api.export_csv(kind);
+    if (r && r.ok) toast(`File saved: ${r.path}`);
+  }));
 $("#inboxBtn").onclick = async () => {
   try { await api("/api/open-inbox", { method: "POST" }); }
   catch { const i = await api("/api/info"); toast(`Scans folder: ${i.inbox}`); }

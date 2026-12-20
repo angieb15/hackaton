@@ -32,15 +32,19 @@ class Api:
     def __init__(self):
         self.window = None
 
-    def export_csv(self):
-        name = f"second_look_{time.strftime('%Y%m%d_%H%M')}.csv"
+    def export_csv(self, kind="report"):
+        full = kind == "full"
+        name = f"second_look_{'full_data' if full else 'report'}_{time.strftime('%Y%m%d_%H%M')}.csv"
         path = self.window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name,
                                               file_types=("CSV (*.csv)",))
         if not path:
             return {"ok": False, "cancelled": True}
         if isinstance(path, (list, tuple)):
             path = path[0]
-        shutil.copyfile(station.store.path, path)
+        if full:
+            shutil.copyfile(station.store.path, path)
+        else:
+            station.write_report(path)
         return {"ok": True, "path": path}
 
 
