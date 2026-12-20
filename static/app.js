@@ -215,7 +215,7 @@ function showCompare(s) {
   setResult($("#humanResult"), s.human_label, s.human_other_text);
   $("#humanMeta").innerHTML = `
     <dt>Interpreter</dt><dd>${esc(s.operator || "—")}</dd>
-    <dt>Answer</dt><dd>${{ yes: "Detected", no: "Not detected", unclear: "Unclear" }[s.human_detected] || "—"}</dd>
+    <dt>Answer</dt><dd>${{ yes: "Positive", no: "Negative", unclear: "Unclear" }[s.human_detected] || "—"}</dd>
     <dt>Time</dt><dd>${esc(s.human_at)}</dd>`;
   $("#humanImg").src = `/images/${s.image_file}`;
 

@@ -103,15 +103,18 @@
 
       <div class="decide">
         <button class="big yes" id="btnYes">
-          <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>
-          <span><b>Detected</b><small>A monoclonal band is present</small></span>
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span><b>Positive</b><small>A monoclonal band is present</small></span>
         </button>
         <button class="big no" id="btnNo">
-          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-          <span><b>Not detected</b><small>Polyclonal smear only</small></span>
+          <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          <span><b>Negative</b><small>Polyclonal smear only</small></span>
+        </button>
+        <button class="big unclear" id="btnUnclear">
+          <svg viewBox="0 0 24 24"><path d="M9.1 9a3 3 0 015.8 1c0 2-3 2.5-3 4.5M12 18h.01"/></svg>
+          <span><b>Unclear</b></span>
         </button>
       </div>
-      <div class="decide-sub"><button class="link" id="btnUnclear">Unclear — send for further review</button></div>
     </div>
 
     <!-- compare state -->

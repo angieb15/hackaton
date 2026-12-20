@@ -96,7 +96,7 @@ code{background:var(--brand-soft);padding:1px 6px;border-radius:6px;color:var(--
 .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);cursor:pointer}
 .toggle input{accent-color:var(--brand)}
 
-.decide{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+.decide{display:grid;grid-template-columns:1fr 1fr .55fr;gap:16px;margin-top:18px;align-items:stretch}
 .big{display:flex;align-items:center;justify-content:center;gap:14px;padding:18px;border-radius:var(--radius);border:2px solid;cursor:pointer;background:#fff;transition:.15s;text-align:left}
 .big svg{width:30px;height:30px;stroke-width:2.5}
 .big b{display:block;font-size:20px}
@@ -105,7 +105,10 @@ code{background:var(--brand-soft);padding:1px 6px;border-radius:6px;color:var(--
 .big.yes:hover{background:var(--ok);color:#fff}
 .big.no{border-color:var(--ink-2);color:var(--ink-2)}
 .big.no:hover{background:var(--ink-2);color:#fff}
-.decide-sub{text-align:center;margin-top:8px;font-size:14px}
+.big.unclear{border-color:var(--warn);color:var(--warn);padding:12px;gap:8px}
+.big.unclear svg{width:22px;height:22px}
+.big.unclear b{font-size:16px}
+.big.unclear:hover{background:var(--warn);color:#fff}
 
 /* ---------- dialog ---------- */
 .overlay{position:fixed;inset:0;background:rgba(14,18,40,.5);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:20;padding:20px}

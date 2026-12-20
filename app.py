@@ -9,7 +9,7 @@ How a scan flows
 2. In the background the computer analyses it immediately and saves its
    answer in storage/records.csv  - the answer is NOT sent to the browser.
 3. The browser shows the image (zoom / pan / contrast). The lab worker answers:
-   "Detected" (+ chooses heavy/light chain) or "Not detected".
+   "Positive" (+ chooses heavy/light chain), "Negative" or "Unclear".
 4. Only then the server reveals the computer's answer: split screen,
    left = human, right = computer, automatic match check.
 5. The worker confirms whether the computer's identification is correct and
