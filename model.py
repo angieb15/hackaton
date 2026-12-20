@@ -27,7 +27,8 @@ from gel_analyzer import (HEAVY, LANES, LIGHT, Config, find_gel_box, lane_profil
                           split_lanes, stain_map)
 
 BINS = 48
-DEFAULT_MODEL = os.path.join(os.path.dirname(__file__), "models", "ife_model.joblib")
+_RES = getattr(__import__("sys"), "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_MODEL = os.path.join(_RES, "models", "ife_model.joblib")
 
 
 def extract_features(img_bgr: np.ndarray, cfg: Optional[Config] = None) -> np.ndarray:
@@ -92,5 +93,9 @@ class GelModel:
     def load(cls, path=DEFAULT_MODEL) -> Optional["GelModel"]:
         if not os.path.exists(path):
             return None
-        d = joblib.load(path)
+        try:
+            d = joblib.load(path)
+        except Exception as e:      # e.g. model saved with another scikit-learn version
+            print(f"[model] could not load {path}: {e} - using rule-based analysis")
+            return None
         return cls(d["clf"], d["labels"])

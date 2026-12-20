@@ -14,3 +14,9 @@ venv/
 .env.*
 # OS
 .DS_Store
+# desktop build output
+build/
+dist/
+*.spec
+assets/icon.icns
+assets/icon.iconset/

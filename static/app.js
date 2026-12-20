@@ -253,7 +253,24 @@ $$(".pill").forEach((p) => p.onclick = () => {
   if (verdictSel === "correct" && compareScan) $("#finalLabel").value = compareScan.ai_label;
   markVerdict();
 });
-$("#humanImg").onclick = $("#aiImg").onclick = (e) => window.open(e.target.src, "_blank");
+$("#humanImg").onclick = $("#aiImg").onclick = (e) => {
+  $("#lightboxImg").src = e.target.src; $("#lightbox").classList.remove("hidden");
+};
+$("#lightbox").onclick = () => $("#lightbox").classList.add("hidden");
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#lightbox").classList.add("hidden"); });
+
+/* ---------- desktop app integration (pywebview) ---------- */
+const desktop = () => window.pywebview && window.pywebview.api;
+$("#exportBtn").addEventListener("click", async (e) => {
+  if (!desktop()) return;                       // in a browser: normal download
+  e.preventDefault();
+  const r = await window.pywebview.api.export_csv();
+  if (r && r.ok) toast(`הקובץ נשמר: ${r.path}`);
+});
+$("#inboxBtn").onclick = async () => {
+  try { await api("/api/open-inbox", { method: "POST" }); }
+  catch { const i = await api("/api/info"); toast(`תיקיית הסריקות: ${i.inbox}`); }
+};
 $("#saveVerdict").onclick = async () => {
   await api(`/api/scan/${compareScan.scan_id}/verdict`, {
     method: "POST", headers: { "Content-Type": "application/json" },

@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -31,9 +33,23 @@ from gel_analyzer import analyze, draw
 from model import GelModel
 from store import LABEL_TEXT, Store, now
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
-INBOX = os.path.join(ROOT, "inbox")
-STORAGE = os.path.join(ROOT, "storage")
+# RES  = read-only program files (static/, models/) - inside the .app when packaged
+# DATA = where scans and records are kept - the user's Documents when packaged
+SRC = os.path.dirname(os.path.abspath(__file__))
+RES = getattr(sys, "_MEIPASS", SRC)
+
+
+def _data_home():
+    if os.environ.get("SECOND_LOOK_HOME"):
+        return os.environ["SECOND_LOOK_HOME"]
+    if getattr(sys, "frozen", False):
+        return os.path.join(os.path.expanduser("~"), "Documents", "Second Look")
+    return SRC
+
+
+DATA = _data_home()
+INBOX = os.path.join(DATA, "inbox")
+STORAGE = os.path.join(DATA, "storage")
 IMAGES = os.path.join(STORAGE, "images")
 ANNOT = os.path.join(STORAGE, "annotated")
 ORIG = os.path.join(STORAGE, "originals")
@@ -43,7 +59,7 @@ for d in (INBOX, IMAGES, ANNOT, ORIG):
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 store = Store(os.path.join(STORAGE, "records.csv"))
 model = GelModel.load()
-app = Flask(__name__, static_folder=os.path.join(ROOT, "static"), static_url_path="/static")
+app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
 
 
 def rule_label(res):
@@ -237,6 +253,22 @@ def stats():
                    correct_rate=round(ok / judged, 3) if judged else None,
                    avg_seconds=round(sum(secs) / len(secs), 1) if secs else None,
                    model=bool(model))
+
+
+@app.get("/api/info")
+def info():
+    return jsonify(data_dir=DATA, inbox=INBOX, records=store.path, model=bool(model))
+
+
+@app.post("/api/open-inbox")
+def open_inbox():
+    """Open the scanner drop folder in Finder / Explorer."""
+    opener = {"darwin": ["open"], "win32": ["explorer"]}.get(sys.platform, ["xdg-open"])
+    try:
+        subprocess.Popen(opener + [INBOX])
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)), 500
+    return jsonify(ok=True)
 
 
 @app.get("/api/export.csv")

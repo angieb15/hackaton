@@ -205,3 +205,8 @@ tr:hover td{background:#fafbfe}
   .vs{display:none}
   .opts{grid-template-columns:repeat(2,1fr)}
 }
+
+/* ---------- lightbox ---------- */
+.lightbox{background:rgba(10,12,28,.85);cursor:zoom-out}
+.lightbox img{max-width:94vw;max-height:90vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.4);background:#fff}
+.close.light{color:#fff;top:18px;left:24px;font-size:34px}

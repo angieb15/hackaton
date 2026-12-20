@@ -29,6 +29,10 @@
       <span>מפענח/ת</span>
       <input id="operator" placeholder="שם / מס׳ עובד" autocomplete="off">
     </label>
+    <button class="btn ghost" id="inboxBtn" title="פתיחת התיקייה שאליה המכשיר שומר סריקות">
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
+      תיקיית סריקות
+    </button>
     <label class="btn ghost" id="uploadBtn">
       <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
       העלאת סריקה
@@ -174,7 +178,7 @@
           <option value="mismatch">אי-התאמה</option>
           <option value="pending">ממתינות</option>
         </select>
-        <a class="btn primary" href="/api/export.csv">
+        <a class="btn primary" href="/api/export.csv" id="exportBtn">
           <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
           ייצוא CSV
         </a>
@@ -235,6 +239,11 @@
       <button class="btn primary" id="confirmChoice" disabled>אישור הזיהוי</button>
     </div>
   </div>
+</div>
+
+<div class="overlay lightbox hidden" id="lightbox" aria-modal="true" role="dialog">
+  <img id="lightboxImg" alt="תמונה מוגדלת">
+  <button class="close light" id="lightboxClose" aria-label="סגירה">×</button>
 </div>
 
 <div class="toast hidden" id="toast"></div>
