@@ -37,7 +37,8 @@ const labelText = (l) => LABELS[l] || l || "—";
 const pct = (v) => (v === null || v === undefined || v === "") ? "–" : Math.round(v * 100) + "%";
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function show(state) {
-  ["stateEmpty", "stateRead"].forEach((id) => $("#" + id).classList.toggle("hidden", id !== state));
+  ["stateEmpty", "stateRead", "stateCompare"].forEach((id) => $("#" + id).classList.toggle("hidden", id !== state));
+  $(".stage").scrollTop = 0;
 }
 const modelText = (l) => !l ? "—" : l === "negative" ? "Negative" : l === "review" ? "Unclear" : `Positive · ${labelText(l)}`;
 
@@ -199,7 +200,8 @@ $("#resetFilters").onclick = resetFilters;
 document.addEventListener("keydown", (e) => {
   if ($("#stateRead").classList.contains("hidden") || !$("#sheetDlg").classList.contains("hidden")) return;
   if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-  if (!$("#formPanel").classList.contains("hidden") && ["1", "2", "3"].includes(e.key)) {
+  if (!$("#chooseDlg").classList.contains("hidden")) return;
+  if (mode !== "result" && ["1", "2", "3"].includes(e.key)) {
     pickV({ 1: "neg", 2: "pos", 3: "unc" }[e.key]); return;
   }
   if (e.key === "+" || e.key === "=") $("#zoomIn").click();
@@ -208,25 +210,29 @@ document.addEventListener("keydown", (e) => {
 });
 
 
-/* ---------------- model marking + analyzer view on the image ---------------- */
+/* ---------------- model marking on the computer's image ---------------- */
 function setReveal(s) {
   const b = s && s.ai_band;
-  $$(".model-only").forEach((x) => x.classList.toggle("hidden", !s || !s.ai_label));
   const band = $("#band");
-  if (b && $("#bandToggle").checked) {
+  $("#bandToggle").parentElement.classList.toggle("hidden", !b);
+  if (b && $("#bandToggle").checked && !$("#annotToggle").checked) {
     band.style.left = b.x0 * 100 + "%"; band.style.width = (b.x1 - b.x0) * 100 + "%";
     band.style.top = b.y0 * 100 + "%"; band.style.height = (b.y1 - b.y0) * 100 + "%";
-    band.classList.remove("hidden");
-  } else band.classList.add("hidden");
-  $("#bandToggle").parentElement.classList.toggle("hidden", !b);
+    band.classList.toggle("hidden", false);
+  } else band.classList.toggle("hidden", true);
 }
 $("#bandToggle").onchange = () => setReveal(current);
 $("#annotToggle").onchange = (e) => {
   if (!current || !current.annotated) return;
-  img.src = e.target.checked ? current.annotated : `/images/${current.image_file}`;
+  $("#aiImg").src = e.target.checked ? current.annotated : `/images/${current.image_file}`;
+  setReveal(current);
 };
+$("#humanImg").onclick = $("#aiImg").onclick = (e) => {
+  $("#lightboxImg").src = e.target.src; $("#lightbox").classList.toggle("hidden", false);
+};
+$("#lightbox").onclick = () => $("#lightbox").classList.toggle("hidden", true);
 
-/* ---------------- reading form (first reader, second reader, expert, correction) ---------------- */
+/* ---------------- reading (first reader, second reader, expert, correction) ---------------- */
 let A;   // the reading being built
 const blank = () => ({ v: null, list: [], h: null, l: null, rare: false, why: null, issue: null });
 
@@ -234,9 +240,8 @@ function startForm(m, prefill) {
   mode = m;
   A = prefill || blank();
   $("#note").value = prefill ? (current.notes || "") : "";
-  $("#formPanel").classList.remove("hidden");
-  $("#resultPanel").classList.add("hidden");
-  setReveal(m === "edit" ? current : null);
+  show("stateRead");
+  closeChoose();
   const banner = $("#stageBanner");
   const txt = {
     second: "<b>Second reading.</b> Read the gel on your own: the first reading and the model are hidden. It must be a different person from the first reader.",
@@ -245,22 +250,33 @@ function startForm(m, prefill) {
   }[m];
   banner.innerHTML = txt || "";
   banner.classList.toggle("hidden", !txt);
-  $("#formTitle").textContent = m === "edit" ? "Correct your reading" : "What do you see on the gel?";
   $("#retakeV").classList.toggle("hidden", m === "edit");
-  $("#cancelEdit").classList.toggle("hidden", m !== "edit");
-  $("#lockBtn").textContent = { first: "Lock reading and show the model", second: "Save second reading",
+  $("#cancelWrap").classList.toggle("hidden", m !== "edit");
+  $("#lockBtn").textContent = { first: "Confirm and show the computer's result", second: "Save second reading",
                                 expert: "Save expert decision", edit: "Save corrected reading" }[m];
   shownAt = Date.now();
-  renderForm();
+  if (m === "edit") setTimeout(fit, 0);
 }
 
+// Negative is saved at once; Positive / Unclear / retake open the details window
 function pickV(v) {
-  if (v === "retake" && mode === "edit") return;
+  if (mode === "result" || (v === "retake" && mode === "edit")) return;
+  if (mode !== "edit" && !requireOperator()) return;
+  if (A.v !== v) { const list = v === "pos" ? A.list : []; A = { ...blank(), list }; }
   A.v = v;
+  if (v === "neg") { submitReading(); return; }
   if (v === "retake") { A.why = "bad"; }
-  if (v === "unc" && A.why === null) A.why = null;
+  $("#formTitle").textContent = { pos: "Choose the combination you identified", unc: "Why is it unclear?",
+                                  retake: "What is wrong with the photo or sample?" }[v];
+  $("#chooseDlg").classList.toggle("hidden", false);
   renderForm();
 }
+function closeChoose() { $("#chooseDlg").classList.toggle("hidden", true); }
+$("#chooseClose").onclick = closeChoose;
+$("#chooseDlg").addEventListener("click", (e) => { if (e.target.id === "chooseDlg") closeChoose(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeChoose(); $("#lightbox").classList.toggle("hidden", true); }
+});
 $$("#vBtns button").forEach((b) => b.onclick = () => pickV(b.dataset.v));
 $$("#heavyRow button").forEach((b) => b.onclick = () => { if (!b.disabled) { A.h = A.h === b.dataset.h ? null : b.dataset.h; renderForm(); } });
 $$("#lightRow button").forEach((b) => b.onclick = () => { if (!b.disabled) { A.l = A.l === b.dataset.l ? null : b.dataset.l; renderForm(); } });
@@ -273,6 +289,7 @@ $$("[data-why]").forEach((b) => b.onclick = () => { A.why = b.dataset.why; if (A
 $$("[data-issue]").forEach((b) => b.onclick = () => { A.issue = b.dataset.issue; renderForm(); });
 $("#note").oninput = () => updateLock();
 $("#cancelEdit").onclick = () => showResult(current);
+$("#sheetBtn2").onclick = () => current && openSheet(current.sheet_id, +current.sheet_position);
 
 const abText = (h, l) => h === "-" ? `${LIGHT[l]} only` : l === "-" ? `${HEAVY[h]}, no light chain` : `${HEAVY[h]} ${LIGHT[l]}`;
 const sameAb = (a, h, l) => a[0] === h && a[1] === l;
@@ -280,9 +297,9 @@ function allAbs() { return A.h && A.l ? [...A.list, [A.h, A.l]] : [...A.list]; }
 
 function renderForm() {
   const v = A.v === "retake" ? "unc" : A.v;
-  $$("#vBtns button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === A.v));
   $("#posBox").classList.toggle("hidden", A.v !== "pos");
   $("#uncBox").classList.toggle("hidden", v !== "unc");
+  $("#uncBox fieldset").classList.toggle("hidden", A.v === "retake");
   // positive: antibodies already kept
   $("#kept").innerHTML = A.list.map(([h, l], i) => `<div><span>Antibody ${i + 1}: <b>${abText(h, l)}</b></span>
     <button class="link" data-del="${i}">Remove</button></div>`).join("");
@@ -348,9 +365,11 @@ function answerBody() {
   };
 }
 
-$("#lockBtn").onclick = async () => {
-  if (missing() || !current) return;
+$("#lockBtn").onclick = () => submitReading();
+async function submitReading() {
+  if (missing() || !current) { if (A.v === "neg") toast(missing()); return; }
   if (mode !== "edit" && !requireOperator()) return;
+  closeChoose();
   const url = { first: "human", second: "second", expert: "second", edit: "edit-human" }[mode];
   const s = await send(`/api/scan/${current.scan_id}/${url}`, answerBody());
   if (!s) return;
@@ -363,37 +382,66 @@ $("#lockBtn").onclick = async () => {
   showResult(s);
   renderStrip(s);
   if (mode === "second" || mode === "expert") toast("Saved — this is the final result");
-};
+}
 
 /* ---------------- result: agreement, model, next step ---------------- */
 function showResult(s) {
   mode = "result";
   current = s;
-  $("#formPanel").classList.add("hidden");
-  $("#resultPanel").classList.remove("hidden");
-  setReveal(s);
+  closeChoose();
+  show("stateCompare");
   const hide = (id, h) => $(id).classList.toggle("hidden", h);
   const st = s.status;
   const hasModel = !!s.ai_label;
 
+  // header
+  $("#cmpSheetLine").textContent = sheetLine(s);
+  $("#cmpScanId").textContent = s.scan_id;
+  $("#cmpSample").textContent = s.sample_id;
+  setPrev($("#prevBtn2"), s.scan_id);
+  hide("#sheetBtn2", !s.sheet_id);
+
+  // images: left = the scan as read, right = the same scan with the model's band marked
+  $("#humanImg").src = `/images/${s.image_file}`;
+  $("#annotToggle").checked = false;
+  $("#aiImg").src = `/images/${s.image_file}`;
+  setReveal(s);
+  hide(".vs", !hasModel);
+  $(".compare").classList.toggle("one", !hasModel);
+
+  // match badge
+  const mb = $("#matchBadge");
+  if (st === "retake") { mb.className = "match-badge partial"; mb.textContent = "📷 Repeat test — not compared"; }
+  else if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ Full agreement"; }
+  else if (s.human_label && s.ai_label && !["negative", "review"].includes(s.human_label)
+           && !["negative", "review"].includes(s.ai_label)) { mb.className = "match-badge partial"; mb.textContent = "≈ Both positive, different type"; }
+  else { mb.className = "match-badge no"; mb.textContent = "✗ No agreement"; }
+
+  // reader details
+  $("#humanMeta").innerHTML = `
+    <dt>Reader</dt><dd>${esc(s.operator || "—")}</dd>
+    <dt>Time</dt><dd>${esc(s.human_at)}</dd>
+    ${s.notes ? `<dt>Note</dt><dd>${esc(s.notes)}</dd>` : ""}`;
+
   // title
   let title;
+  const reasons0 = (s.route || "").split(" | ").filter(Boolean);
   if (st === "retake") title = "Repeat test";
   else if (st === "done") title = `Final result: ${s.final_result || s.final_text}`;
-  else if (s.auto_match === "yes") title = "Agreement";
-  else if (s.human_label && s.ai_label && !["negative", "review"].includes(s.human_label)
-           && !["negative", "review"].includes(s.ai_label)) title = "Agreement on Positive, not on the type";
-  else title = "No agreement";
+  else if (reasons0.length) title = "A second reader is needed";
+  else title = "Approve the result?";
   $("#resTitle").textContent = title;
 
   // cards
-  $("#youLbl").textContent = s.operator ? `First reading · ${s.operator}` : "Your reading";
+  $("#youLbl").textContent = "Human reading";
   $("#youRes").textContent = s.human_result || "—";
   $("#youMeta").innerHTML = s.human_edited ? `<span class="edited">Corrected after seeing the model — first answer: ${esc(s.human_first_text)}</span>` : "";
   $("#modelCard").classList.toggle("hidden", !hasModel);
   if (hasModel) {
     const conf = parseFloat(s.ai_confidence) || 0;
     $("#modelRes").textContent = modelText(s.ai_label);
+    $("#confFill").style.width = "0";
+    requestAnimationFrame(() => setTimeout(() => $("#confFill").style.width = Math.round(conf * 100) + "%", 30));
     const second = Object.entries(s.ai_top3 || {}).find(([k]) => k !== s.ai_label);
     $("#modelConf").innerHTML = conf < LOW_CONF
       ? `<span class="low">Low confidence, ${pct(conf)}.</span>${second ? ` Second option: ${esc(labelText(second[0]))} (${pct(second[1])})` : ""}`
@@ -414,7 +462,6 @@ function showResult(s) {
     if (hasModel) rows.push(["Model", esc(modelText(s.ai_label))]);
     if (s.second_operator) rows.push(["Second reader", `${esc(s.second_operator)} — ${esc(s.second_result)}`]);
     if (s.expert_operator) rows.push(["Expert", `${esc(s.expert_operator)} — ${esc(s.expert_result)}`]);
-    if (s.notes) rows.push(["Notes", esc(s.notes)]);
   }
   $("#finalTrail").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
   hide("#finalTrail", !rows.length);
