@@ -127,12 +127,52 @@ def make_dataset(n: int, out: str, seed: int = 0, neg_frac: float = 0.3, style: 
     return rows
 
 
+# --------------------------------------------------------------------------- #
+# test-set sheets: rows x cols samples photographed together on one page
+# --------------------------------------------------------------------------- #
+def render_sheet(labels, rng, rows=3, cols=3, style="default"):
+    cells = [render(l, rng, style=style) for l in labels]
+    ch, cw = cells[0].shape[:2]
+    gap_x, gap_y = int(cw * rng.uniform(0.04, 0.10)), int(ch * rng.uniform(0.04, 0.10))
+    m = int(min(ch, cw) * 0.15)
+    H, W = rows * ch + (rows - 1) * gap_y + 2 * m, cols * cw + (cols - 1) * gap_x + 2 * m
+    page = np.full((H, W, 3), 255, np.uint8)
+    for i, cell in enumerate(cells):
+        r, c = divmod(i, cols)
+        y, x = m + r * (ch + gap_y), m + c * (cw + gap_x)
+        jy, jx = int(rng.integers(-gap_y // 3, gap_y // 3 + 1)), int(rng.integers(-gap_x // 3, gap_x // 3 + 1))
+        y, x = max(0, y + jy), max(0, x + jx)
+        page[y:y + ch, x:x + cw] = np.minimum(page[y:y + ch, x:x + cw], cell)
+    page = cv2.resize(page, (W // 2, H // 2), interpolation=cv2.INTER_AREA)   # one photo of the whole sheet
+    M = cv2.getRotationMatrix2D((W / 4, H / 4), rng.uniform(-0.8, 0.8), 1.0)
+    return cv2.warpAffine(page, M, (W // 2, H // 2), borderValue=(255, 255, 255))
+
+
+def make_sheets(n: int, out: str, seed: int = 0, rows=3, cols=3, style="default"):
+    rng = np.random.default_rng(seed)
+    os.makedirs(out, exist_ok=True)
+    recs = []
+    for s in range(n):
+        labels = ["negative" if rng.random() < 0.3 else str(rng.choice(LABELS[1:])) for _ in range(rows * cols)]
+        fn = f"sheet_{s:03d}.png"
+        cv2.imwrite(os.path.join(out, fn), render_sheet(labels, rng, rows, cols, style))
+        recs += [(fn, i + 1, l) for i, l in enumerate(labels)]
+    with open(os.path.join(out, "labels.csv"), "w", newline="") as f:
+        csv.writer(f).writerows([("sheet", "position", "label"), *recs])
+    return recs
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--out", default="data/synthetic")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--style", default="default", choices=list(STYLES))
+    ap.add_argument("--sheets", action="store_true", help="make 3x3 test-set sheets instead of single gels")
     a = ap.parse_args()
-    rows = make_dataset(a.n, a.out, a.seed, style=a.style)
-    print(f"wrote {len(rows)} gels to {a.out}")
+    if a.sheets:
+        recs = make_sheets(a.n, a.out, a.seed, style=a.style)
+        print(f"wrote {a.n} sheets ({len(recs)} samples) to {a.out}")
+    else:
+        rows = make_dataset(a.n, a.out, a.seed, style=a.style)
+        print(f"wrote {len(rows)} gels to {a.out}")

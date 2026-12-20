@@ -7,6 +7,9 @@ let current = null;        // scan being read
 let shownAt = 0;           // for measuring reading time
 let choice = { h: null, l: null, special: null };
 let verdictSel = null;
+let editMode = false;       // chooser used to correct a reading after the reveal
+const trail = [];           // scans finished in this session, for "← Previous scan"
+const sheetLine = (s) => s.sheet_id ? `Set ${s.sheet_id} · sample ${s.sheet_position} · ` : "";
 const LATIN = new Set(["G-K","G-L","A-K","A-L","M-K","M-L"]);
 
 /* ---------------- helpers ---------------- */
@@ -73,11 +76,23 @@ function renderQueue() {
   $("#chipPending").classList.toggle("live", queue.length > 0);
   $("#queueCount").textContent = queue.length ? `${queue.length}` : "";
   $("#queueEmpty").classList.toggle("hidden", queue.length > 0);
-  $("#queueList").innerHTML = queue.map((s) => `
+  const groups = [];
+  queue.forEach((s) => {
+    const key = s.sheet_id || "";
+    let g = groups.find((x) => x.key === key && key);
+    if (!g) { g = { key, items: [] }; groups.push(g); }
+    g.items.push(s);
+  });
+  const item = (s) => `
     <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""}">
-      <div class="q-id">${esc(s.sample_id)}</div>
+      <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)}</div>
       <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
-    </li>`).join("");
+    </li>`;
+  $("#queueList").innerHTML = groups.map((g) => g.key
+    ? `<li class="q-group"><div class="q-sheet" data-sheet="${esc(g.key)}" title="View the whole sheet">▦ ${esc(g.key)}<span>${g.items.length} left</span></div><ol>${g.items.map(item).join("")}</ol></li>`
+    : g.items.map(item).join("")).join("");
+  $$("#queueList li[data-id]").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
+  $$("#queueList .q-sheet").forEach((h) => h.addEventListener("click", () => openSheet(h.dataset.sheet)));
   $$("#queueList li").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
 }
 async function refreshStats() {
@@ -90,6 +105,9 @@ async function openScan(id) {
   const s = await api(`/api/scan/${id}`);
   if (s.human_label) { showCompare(s); return; }
   current = s;
+  $("#sheetLine").textContent = sheetLine(s);
+  $("#sheetBtn").classList.toggle("hidden", !s.sheet_id);
+  setPrev($("#prevBtn"), s.scan_id);
   $("#scanId").textContent = s.scan_id;
   $("#sampleId").textContent = s.sample_id;
   $("#scanTime").textContent = `Scanned ${s.scanned_at}`;
@@ -148,7 +166,7 @@ function resetFilters() { $("#contrast").value = 100; $("#brightness").value = 1
 ["contrast", "brightness", "invertToggle"].forEach((id) => $("#" + id).addEventListener("input", applyFilters));
 $("#resetFilters").onclick = resetFilters;
 document.addEventListener("keydown", (e) => {
-  if ($("#stateRead").classList.contains("hidden") || !$("#chooseDlg").classList.contains("hidden")) return;
+  if ($("#stateRead").classList.contains("hidden") || !$("#chooseDlg").classList.contains("hidden") || !$("#sheetDlg").classList.contains("hidden")) return;
   if (["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
   if (e.key === "+" || e.key === "=") $("#zoomIn").click();
   if (e.key === "-") $("#zoomOut").click();
@@ -161,7 +179,10 @@ $("#btnNo").onclick = () => { if (requireOperator()) submitHuman("no"); };
 $("#btnUnclear").onclick = () => { if (requireOperator()) submitHuman("unclear"); };
 $("#btnRetake").onclick = () => { if (requireOperator()) submitHuman("retake"); };
 
-function openChoose() {
+function openChoose(edit = false) {
+  editMode = edit;
+  $("#chooseTitle").textContent = edit ? "Correct your reading" : "Choose the combination you identified";
+  $("#editOnly").classList.toggle("hidden", !edit);
   choice = { h: null, l: null, special: null };
   $$(".opt").forEach((o) => o.classList.remove("sel"));
   $("#otherText").value = ""; $(".other").open = false;
@@ -188,7 +209,31 @@ function updateChoice() {
   $("#choicePreview").textContent = l ? labelText(l) : "—";
   $("#confirmChoice").disabled = !l;
 }
-$("#confirmChoice").onclick = () => { const l = choiceLabel(); if (l) { closeChoose(); submitHuman("yes", l); } };
+$("#confirmChoice").onclick = () => {
+  const l = choiceLabel(); if (!l) return;
+  closeChoose();
+  editMode ? submitEdit(l) : submitHuman("yes", l);
+};
+async function submitEdit(label) {
+  const detected = { negative: "no", review: "unclear" }[label] || "yes";
+  const s = await post(`/api/scan/${compareScan.scan_id}/edit-human`,
+    { detected, label, other_text: $("#otherText").value.trim() });
+  toast(s.human_edited ? `Reading changed to ${labelText(s.human_label)} — first answer kept` : "Reading restored to your first answer");
+  showCompare(s);
+}
+$("#editReading").onclick = () => openChoose(true);
+
+/* ---------------- going back ---------------- */
+function prevOf(id) {
+  const i = trail.lastIndexOf(id);
+  if (i === -1) return trail[trail.length - 1] || null;
+  return i > 0 ? trail[i - 1] : null;
+}
+function setPrev(btn, id) {
+  const p = prevOf(id);
+  btn.classList.toggle("hidden", !p);
+  btn.onclick = () => { if (p) openScan(p); };
+}
 
 async function submitHuman(detected, label = "") {
   if (!current) return;
@@ -200,6 +245,7 @@ async function submitHuman(detected, label = "") {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   current = null;
+  trail.push(s.scan_id);
   queue = queue.filter((q) => q.scan_id !== s.scan_id);
   renderQueue();
   if (s.status === "retake") {                 // unusable image: no comparison, go to the next scan
@@ -214,16 +260,25 @@ async function submitHuman(detected, label = "") {
 /* ---------------- compare (left = human, right = computer) ---------------- */
 let compareScan = null;
 function showCompare(s) {
-  compareScan = s;
+  compareScan = s; current = null;
   show("stateCompare");
   $("#cmpScanId").textContent = s.scan_id;
+  $("#cmpSheetLine").textContent = sheetLine(s);
+  setPrev($("#prevBtn2"), s.scan_id);
+  $("#sheetBtn2").classList.toggle("hidden", !s.sheet_id);
+  const retake = s.status === "retake";
+  $("#retakeCard").classList.toggle("hidden", !retake);
+  $("#verdictCard").classList.toggle("hidden", retake);
+  $("#editReading").classList.toggle("hidden", retake);
+  $("#saveVerdict").textContent = s.status === "done" ? "Save changes" : "Save and go to next scan";
   $("#cmpSample").textContent = s.sample_id;
 
   setResult($("#humanResult"), s.human_label, s.human_other_text);
   $("#humanMeta").innerHTML = `
     <dt>Interpreter</dt><dd>${esc(s.operator || "—")}</dd>
     <dt>Answer</dt><dd>${{ yes: "Positive", no: "Negative", unclear: "Unclear", retake: "Photo retake needed" }[s.human_detected] || "—"}</dd>
-    <dt>Time</dt><dd>${esc(s.human_at)}</dd>`;
+    <dt>Time</dt><dd>${esc(s.human_at)}</dd>
+    ${s.human_edited ? `<dt>Edited</dt><dd class="edited">after the reveal — first answer: ${esc(s.human_first_text)}</dd>` : ""}`;
   $("#humanImg").src = `/images/${s.image_file}`;
 
   setResult($("#aiResult"), s.ai_label);
@@ -285,7 +340,8 @@ $("#saveVerdict").onclick = async () => {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ verdict: verdictSel, final_label: $("#finalLabel").value, notes: $("#notes").value }),
   });
-  toast("Saved to the records file ✓");
+  toast(compareScan.status === "done" ? "Changes saved ✓" : "Saved to the records file ✓");
+  if (!trail.includes(compareScan.scan_id)) trail.push(compareScan.scan_id);
   compareScan = null; current = null;
   show("stateEmpty");
   refreshQueue();
@@ -295,9 +351,14 @@ $("#saveVerdict").onclick = async () => {
 async function uploadFiles(files) {
   const fd = new FormData();
   [...files].forEach((f) => fd.append("file", f));
-  toast("Analysing scan…");
-  const res = await api("/api/upload", { method: "POST", body: fd });
-  toast(`${res.length} scan(s) received — the computer's result is saved`);
+  fd.append("mode", $("#inputMode").value);
+  toast($("#inputMode").value === "sheet" ? "Cutting the sheet and analysing each sample…" : "Analysing scan…");
+  const r = await fetch("/api/upload", { method: "POST", body: fd });
+  const res = await r.json();
+  if (!r.ok) { toast(res.error || "Upload failed"); return; }
+  const sheets = [...new Set(res.map((x) => x.sheet_id).filter(Boolean))];
+  toast(sheets.length ? `${sheets.length} sheet(s) cut into ${res.length} samples — the computer's results are saved`
+                      : `${res.length} scan(s) received — the computer's result is saved`);
   await refreshQueue();
   if (!current && res.length && $("#stateCompare").classList.contains("hidden")) openScan(res[0].scan_id);
 }
@@ -322,19 +383,19 @@ async function loadHistory() {
 function renderHistory() {
   const q = $("#search").value.trim().toLowerCase(), f = $("#filter").value;
   const rows = historyRows.filter((r) =>
-    (!q || [r.sample_id, r.scan_id, r.operator].join(" ").toLowerCase().includes(q)) &&
+    (!q || [r.sample_id, r.scan_id, r.operator, r.sheet_id].join(" ").toLowerCase().includes(q)) &&
     (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") || (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake")));
   const vt = { correct: "Correct", incorrect: "Incorrect", unsure: "Unsure" };
   $("#historyBody").innerHTML = rows.map((r) => `
     <tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
-      <td>${esc(r.scan_id)}</td><td><b>${esc(r.sample_id)}</b></td><td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
-      <td>${r.status === "retake" ? '<span class="badge retake">Retake needed</span>' : r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>` : '<span class="badge wait">Pending</span>'}</td>
+      <td>${esc(r.scan_id)}</td><td>${r.sheet_id ? `${esc(r.sheet_id)} · <b>${esc(r.sheet_position)}</b>` : "—"}</td><td><b>${esc(r.sample_id)}</b></td><td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
+      <td>${r.status === "retake" ? '<span class="badge retake">Retake needed</span>' : r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>${r.human_edited ? ' <span class="edited" title="Changed after the reveal">✎</span>' : ""}` : '<span class="badge wait">Pending</span>'}</td>
       <td>${r.ai_label ? `<bdi>${esc(labelText(r.ai_label))}</bdi>` : '<span class="muted">Hidden</span>'}</td>
       <td>${r.ai_confidence ? pct(r.ai_confidence) : "—"}</td>
       <td>${r.auto_match ? `<span class="badge ${r.auto_match}">${r.auto_match === "yes" ? "Match" : "Mismatch"}</span>` : "—"}</td>
       <td>${esc(vt[r.verdict] || "—")}</td>
       <td>${esc(r.final_text || "—")}</td>
-    </tr>`).join("") || `<tr><td colspan="10" class="muted">No data yet</td></tr>`;
+    </tr>`).join("") || `<tr><td colspan="11" class="muted">No data yet</td></tr>`;
   $$("#historyBody tr[data-id]").forEach((tr) => tr.onclick = () => {
     $$(".tab")[0].click(); openScan(tr.dataset.id);
   });
@@ -473,9 +534,70 @@ $("#rejectBtn").onclick = async (e) => {
   $("#approveNote").value = ""; toast("Candidate rejected. The active model did not change."); loadModel();
 };
 
+/* ---------------- input mode (scanner sends sheets of 9 or single gels) ---------------- */
+$("#inputMode").onchange = async (e) => {
+  await post("/api/settings", { input_mode: e.target.value });
+  toast(e.target.value === "sheet" ? "New scans are treated as sheets of 9 samples" : "New scans are treated as single gels");
+};
+
+/* ---------------- whole sheet ---------------- */
+let sheetOpen = null;
+async function openSheet(id, highlight) {
+  const sh = await api(`/api/sheet/${id}`);
+  sheetOpen = sh;
+  $("#sheetTitle").textContent = id;
+  $("#sheetImg").src = `/sheets/${id}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
+  const st = { pending: ["wait", "Pending"], answered: ["mid", "Read"], done: ["yes", "Done"], retake: ["retake", "Retake"] };
+  $("#sheetGrid").style.gridTemplateColumns = `repeat(${Math.min(+sh.layout.split("x")[1], 5)}, 1fr)`;
+  $("#sheetGrid").innerHTML = sh.samples.map((x) => {
+    const [cls, txt] = st[x.status] || ["", x.status];
+    return `<button class="cell ${x.position === highlight ? "here" : ""}" data-id="${esc(x.scan_id)}">
+      <b>${x.position}</b><span class="badge ${cls}">${txt}</span>
+      <small>${x.status === "pending" ? "&nbsp;" : esc(x.human_text)}</small></button>`;
+  }).join("");
+  $$("#sheetGrid .cell").forEach((c) => c.onclick = () => { closeSheet(); $$(".tab")[0].click(); openScan(c.dataset.id); });
+  $("#layoutSel").value = sh.layout;
+  $("#layoutSel").disabled = $("#resplitBtn").disabled = !sh.can_resplit;
+  $("#resplitNote").textContent = sh.can_resplit
+    ? "Choose how the samples are arranged on the sheet and cut again."
+    : "Locked: samples on this sheet were already read. Mark a badly cut sample as \"Photo retake needed\".";
+  $("#sheetDlg").classList.remove("hidden");
+}
+function closeSheet() { $("#sheetDlg").classList.add("hidden"); }
+$("#sheetClose").onclick = closeSheet;
+$("#sheetDlg").addEventListener("click", (e) => { if (e.target.id === "sheetDlg") closeSheet(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet(); });
+$("#sheetBtn").onclick = () => current && openSheet(current.sheet_id, +current.sheet_position);
+$("#sheetBtn2").onclick = () => compareScan && openSheet(compareScan.sheet_id, +compareScan.sheet_position);
+$("#resplitBtn").onclick = async () => {
+  if (!sheetOpen) return;
+  const r = await fetch(`/api/sheet/${sheetOpen.sheet_id}/resplit`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layout: $("#layoutSel").value }) });
+  const d = await r.json();
+  if (!r.ok) { toast(d.error || "Re-cut failed"); return; }
+  toast(`Sheet re-cut into ${d.samples.length} samples`);
+  current = null;
+  await refreshQueue();
+  if (d.samples.length) openScan(d.samples[0].scan_id);
+  openSheet(sheetOpen.sheet_id, 1);
+};
+
+/* ---------------- undo retake ---------------- */
+$("#reopenBtn").onclick = async () => {
+  const r = await fetch(`/api/scan/${compareScan.scan_id}/reopen`, { method: "POST" });
+  const d = await r.json();
+  if (!r.ok) { toast(d.error || "Could not undo"); return; }
+  toast(`${d.sample_id} is back in the queue`);
+  compareScan = null;
+  await refreshQueue();
+  openScan(d.scan_id);
+};
+
 /* ---------------- init ---------------- */
 (async () => {
   LABELS = await api("/api/labels");
+  const st = await api("/api/settings");
+  $("#inputMode").value = st.input_mode;
   await refreshQueue();
   setInterval(refreshQueue, 2500);
 })();

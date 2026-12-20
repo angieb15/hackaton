@@ -30,6 +30,7 @@ import cv2
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from gel_analyzer import analyze, draw
+from sheet import LAYOUTS, draw_split, split_sheet
 from retrain import ModelManager
 from store import LABEL_TEXT, Store, now
 
@@ -53,7 +54,8 @@ STORAGE = os.path.join(DATA, "storage")
 IMAGES = os.path.join(STORAGE, "images")
 ANNOT = os.path.join(STORAGE, "annotated")
 ORIG = os.path.join(STORAGE, "originals")
-for d in (INBOX, IMAGES, ANNOT, ORIG):
+SHEETS = os.path.join(STORAGE, "sheets")
+for d in (INBOX, IMAGES, ANNOT, ORIG, SHEETS):
     os.makedirs(d, exist_ok=True)
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
@@ -74,6 +76,34 @@ class _QuietPolling(logging.Filter):
 logging.getLogger("werkzeug").addFilter(_QuietPolling())
 
 
+# --------------------------------------------------------------------------- #
+# settings: what arrives from the scanner - a sheet of 9 samples or a single gel
+# --------------------------------------------------------------------------- #
+SETTINGS_FILE = os.path.join(DATA, "settings.json")
+DEFAULT_SETTINGS = {"input_mode": "sheet", "layout": "3x3"}
+
+
+def load_settings():
+    s = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            s.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    if s["layout"] not in LAYOUTS:
+        s["layout"] = "3x3"
+    return s
+
+
+def save_settings(s):
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(s, f, indent=2)
+
+
+def text(label):
+    return LABEL_TEXT.get(label, label)
+
+
 def rule_label(res):
     if res.category == "negative":
         return "negative"
@@ -87,13 +117,21 @@ def rule_label(res):
 # --------------------------------------------------------------------------- #
 # ingestion: analyse immediately, save, keep the answer hidden
 # --------------------------------------------------------------------------- #
-def ingest(path: str, sample_id: str = "") -> dict:
-    img = cv2.imread(path)
+def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
+           position: int | str = "") -> dict:
+    """One gel image -> one row. For a sheet, ingest_sheet() passes the cut-out
+    image and its place on the sheet."""
+    if img is None:
+        img = cv2.imread(path)
     if img is None:
         raise ValueError("cannot read image")
     scan_id = store.next_id()
-    ext = os.path.splitext(path)[1].lower()
-    shutil.copy2(path, os.path.join(ORIG, scan_id + ext))
+    if sheet_id:
+        orig = sheet_id + ".png"                       # original = the whole sheet
+    else:
+        ext = os.path.splitext(path)[1].lower()
+        shutil.copy2(path, os.path.join(ORIG, scan_id + ext))
+        orig = os.path.basename(path)
     cv2.imwrite(os.path.join(IMAGES, scan_id + ".png"), img)      # browser-friendly copy
 
     res = analyze(img)
@@ -105,14 +143,56 @@ def ingest(path: str, sample_id: str = "") -> dict:
         ml, mconf, top3 = gm.predict(img)
         ai_label, conf, src, ver = ml, mconf, "model", models.active
     row = dict(
-        scan_id=scan_id, sample_id=sample_id or os.path.splitext(os.path.basename(path))[0],
-        image_file=scan_id + ".png", original_file=os.path.basename(path), scanned_at=now(),
-        ai_label=ai_label, ai_call=LABEL_TEXT.get(ai_label, ai_label), ai_category=res.category,
+        scan_id=scan_id, sheet_id=sheet_id, sheet_position=position,
+        sample_id=sample_id or os.path.splitext(os.path.basename(path))[0],
+        image_file=scan_id + ".png", original_file=orig, scanned_at=now(),
+        computer_result=text(ai_label),
+        ai_label=ai_label, ai_call=text(ai_label), ai_category=res.category,
         ai_confidence=round(conf, 3), ai_source=src, ai_rule_label=rl, ai_model_label=ml,
         ai_top3=json.dumps(top3, ensure_ascii=False), ai_model_version=ver,
         ai_reasons=" | ".join(res.reasons), status="pending",
     )
     return store.add(row)
+
+
+def next_sheet_id():
+    day = time.strftime("%Y%m%d")
+    taken = {r["sheet_id"] for r in store.all()} | {
+        os.path.splitext(f)[0] for f in os.listdir(SHEETS)}
+    n = 1
+    while f"SET{day}-{n:03d}" in taken:
+        n += 1
+    return f"SET{day}-{n:03d}"
+
+
+def _split_and_ingest(sheet_id, img, layout, name):
+    rows, cols = LAYOUTS[layout]
+    cells = split_sheet(img, rows, cols)
+    with open(os.path.join(SHEETS, sheet_id + ".json"), "w", encoding="utf-8") as f:
+        json.dump({"sheet_id": sheet_id, "layout": layout, "file": name,
+                   "boxes": [c["box"] for c in cells], "at": now()}, f)
+    return [ingest(name, f"{sheet_id}-{c['position']}", c["image"], sheet_id, c["position"])
+            for c in cells]
+
+
+def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "") -> list:
+    """A test-set sheet (9 samples): keep the whole sheet, cut it into single
+    gels and analyse each one separately."""
+    img = cv2.imread(path)
+    if img is None:
+        raise ValueError("cannot read image")
+    layout = layout or load_settings()["layout"]
+    sheet_id = sheet_id or next_sheet_id()
+    shutil.copy2(path, os.path.join(ORIG, sheet_id + os.path.splitext(path)[1].lower()))
+    cv2.imwrite(os.path.join(SHEETS, sheet_id + ".png"), img)
+    return _split_and_ingest(sheet_id, img, layout, os.path.basename(path))
+
+
+def ingest_any(path, sample_id="", mode=None):
+    mode = mode or load_settings()["input_mode"]
+    if mode == "sheet":
+        return ingest_sheet(path)
+    return [ingest(path, sample_id)]
 
 
 def watch_inbox():
@@ -127,7 +207,7 @@ def watch_inbox():
                 s = os.path.getsize(p)
                 if sizes.get(p) == s and s > 0:
                     try:
-                        ingest(p)
+                        ingest_any(p)
                         os.remove(p)
                     except Exception as e:                     # keep the file, report
                         print(f"[inbox] failed {fn}: {e}")
@@ -146,13 +226,16 @@ def watch_inbox():
 def public(r: dict) -> dict:
     """What the browser may see. The computer's answer is withheld until the
     human answered - blinding is enforced on the server, not only in the UI."""
-    keep = ["scan_id", "sample_id", "image_file", "original_file", "scanned_at", "status",
+    keep = ["scan_id", "sheet_id", "sheet_position", "sample_id", "image_file", "original_file", "scanned_at", "status",
             "operator", "human_detected", "human_label", "human_other_text", "human_at",
-            "auto_match", "verdict", "final_label", "notes", "reviewed_at"]
+            "auto_match", "verdict", "final_label", "notes", "reviewed_at",
+            "human_edited", "human_first_label", "human_result", "final_result"]
     out = {k: r.get(k, "") for k in keep}
     out["human_text"] = LABEL_TEXT.get(r.get("human_label", ""), r.get("human_label", ""))
     out["final_text"] = LABEL_TEXT.get(r.get("final_label", ""), r.get("final_label", ""))
-    if r.get("human_label"):
+    out["human_first_text"] = text(r.get("human_first_label", ""))
+    if r.get("human_label") and r.get("status") != "pending":
+        out["computer_result"] = r.get("computer_result", "")
         out.update({k: r[k] for k in r if k.startswith("ai_")})
         out["ai_top3"] = json.loads(r["ai_top3"] or "{}")
         out["ai_reasons"] = [x for x in r["ai_reasons"].split(" | ") if x]
@@ -173,7 +256,7 @@ def image(fn):
 @app.get("/annotated/<path:fn>")
 def annotated(fn):
     r = store.get(os.path.splitext(fn)[0])
-    if not r or not r["human_label"]:
+    if not r or not r["human_label"] or r["status"] == "pending":
         abort(403)                                     # no peeking before answering
     return send_from_directory(ANNOT, fn)
 
@@ -203,18 +286,108 @@ def upload():
     files = request.files.getlist("file")
     if not files:
         abort(400)
+    mode = request.form.get("mode") or load_settings()["input_mode"]
     out = []
     for f in files:
         ext = os.path.splitext(f.filename)[1].lower()
         if ext not in IMG_EXT:
             continue
-        tmp = os.path.join(STORAGE, "_upload_" + os.path.basename(f.filename))
+        tmpdir = os.path.join(STORAGE, "_upload")
+        os.makedirs(tmpdir, exist_ok=True)
+        tmp = os.path.join(tmpdir, os.path.basename(f.filename))
         f.save(tmp)
         try:
-            out.append(public(ingest(tmp, request.form.get("sample_id", ""))))
+            out += [public(r) for r in ingest_any(tmp, request.form.get("sample_id", ""), mode)]
+        except ValueError as e:
+            return jsonify(error=f"{f.filename}: {e}"), 400
         finally:
             os.remove(tmp)
     return jsonify(out)
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def settings():
+    s = load_settings()
+    if request.method == "POST":
+        d = request.get_json(force=True)
+        if d.get("input_mode") in ("sheet", "single"):
+            s["input_mode"] = d["input_mode"]
+        if d.get("layout") in LAYOUTS:
+            s["layout"] = d["layout"]
+        save_settings(s)
+    return jsonify(**s, layouts=list(LAYOUTS))
+
+
+# --------------------------------------------------------------------------- #
+# sheets (test sets of 9 samples)
+# --------------------------------------------------------------------------- #
+def _sheet_meta(sheet_id):
+    try:
+        with open(os.path.join(SHEETS, sheet_id + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _sheet_rows(sheet_id):
+    return sorted((r for r in store.all() if r["sheet_id"] == sheet_id),
+                  key=lambda r: int(r["sheet_position"] or 0))
+
+
+@app.get("/api/sheet/<sheet_id>")
+def sheet_info(sheet_id):
+    meta = _sheet_meta(sheet_id)
+    if not meta:
+        abort(404)
+    rows = _sheet_rows(sheet_id)
+    return jsonify(**meta, samples=[{
+        "scan_id": r["scan_id"], "position": int(r["sheet_position"] or 0),
+        "status": r["status"], "human_text": text(r["human_label"])} for r in rows],
+        can_resplit=all(r["status"] == "pending" for r in rows))
+
+
+@app.get("/sheets/<sheet_id>.png")
+def sheet_image(sheet_id):
+    return send_from_directory(SHEETS, sheet_id + ".png")
+
+
+@app.get("/sheets/<sheet_id>/preview.png")
+def sheet_preview(sheet_id):
+    """The whole sheet with the cut lines and sample numbers."""
+    meta = _sheet_meta(sheet_id)
+    img = cv2.imread(os.path.join(SHEETS, sheet_id + ".png"))
+    if meta is None or img is None:
+        abort(404)
+    cells = [{"position": i + 1, "box": b} for i, b in enumerate(meta["boxes"])]
+    hl = request.args.get("hl", type=int)
+    out = os.path.join(SHEETS, f"_{sheet_id}_preview.png")
+    cv2.imwrite(out, draw_split(img, cells, highlight=hl))
+    resp = send_file(out, mimetype="image/png")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.post("/api/sheet/<sheet_id>/resplit")
+def sheet_resplit(sheet_id):
+    """Cut the sheet again with another layout - only while nothing on it was read."""
+    d = request.get_json(force=True)
+    layout = d.get("layout")
+    meta = _sheet_meta(sheet_id)
+    if not meta or layout not in LAYOUTS:
+        abort(400)
+    rows = _sheet_rows(sheet_id)
+    if any(r["status"] != "pending" for r in rows):
+        return jsonify(error="Samples on this sheet were already read - re-split is locked."), 409
+    img = cv2.imread(os.path.join(SHEETS, sheet_id + ".png"))
+    store.remove([r["scan_id"] for r in rows])
+    for r in rows:
+        for folder in (IMAGES, ANNOT):
+            try:
+                os.remove(os.path.join(folder, r["scan_id"] + ".png"))
+            except OSError:
+                pass
+    new = _split_and_ingest(sheet_id, img, layout, meta.get("file", ""))
+    return jsonify(ok=True, samples=[public(r) for r in new])
 
 
 @app.post("/api/scan/<scan_id>/human")
@@ -233,14 +406,59 @@ def human(scan_id):
         # image not usable: not compared, not counted, not used for training
         r = store.update(scan_id, operator=d.get("operator", ""), human_detected=detected,
                          human_label=label, human_at=now(), human_seconds=d.get("seconds", ""),
-                         auto_match="", final_label="retake", reviewed_at=now(), status="retake")
+                         human_result=text(label), auto_match="", final_label="retake",
+                         final_result=text("retake"), reviewed_at=now(), status="retake")
         return jsonify(public(r))
     r = store.update(scan_id, operator=d.get("operator", ""), human_detected=detected,
                      human_label=label, human_other_text=d.get("other_text", ""),
+                     human_result=_human_text(label, d.get("other_text", "")),
                      human_at=now(), human_seconds=d.get("seconds", ""),
                      auto_match="yes" if label == r["ai_label"] else "no",
                      status="answered")
     return jsonify(public(r))
+
+
+def _human_text(label, other=""):
+    return f"{text(label)}: {other}" if label == "other" and other else text(label)
+
+
+@app.post("/api/scan/<scan_id>/edit-human")
+def edit_human(scan_id):
+    """Correct the reading after the computer's answer was revealed. The first
+    (blind) answer is kept in human_first_label so the comparison stays honest."""
+    r = store.get(scan_id)
+    if not r or not r["human_label"] or r["status"] == "retake":
+        abort(400)
+    d = request.get_json(force=True)
+    detected = d.get("detected")
+    label = {"no": "negative", "unclear": "review"}.get(detected, d.get("label", ""))
+    if not label or label == "retake":
+        abort(400)
+    first = r["human_first_label"] or r["human_label"]
+    kw = dict(human_detected=detected, human_label=label,
+              human_other_text=d.get("other_text", ""),
+              human_result=_human_text(label, d.get("other_text", "")),
+              human_first_label=first, human_edited="yes" if label != first else "",
+              auto_match="yes" if label == r["ai_label"] else "no")
+    if r["status"] == "done" and r["final_label"] == r["human_label"]:
+        kw.update(final_label=label, final_result=text(label))   # final followed the reading
+    return jsonify(public(store.update(scan_id, **kw)))
+
+
+@app.post("/api/scan/<scan_id>/reopen")
+def reopen(scan_id):
+    """Undo "Photo retake needed" (or a reading given by mistake before the
+    reveal): the scan goes back to the queue as if never read."""
+    r = store.get(scan_id)
+    if not r:
+        abort(404)
+    if r["status"] != "retake":
+        return jsonify(error="Only a scan marked for retake can be returned to the queue."), 409
+    store.update(scan_id, operator="", human_detected="", human_label="", human_other_text="",
+                 human_result="", human_at="", human_seconds="", human_edited="",
+                 human_first_label="", auto_match="", verdict="", final_label="",
+                 final_result="", notes="", reviewed_at="", status="pending")
+    return jsonify(public(store.get(scan_id)))
 
 
 @app.post("/api/scan/<scan_id>/verdict")
@@ -249,8 +467,9 @@ def verdict(scan_id):
     if not r or not r["human_label"]:
         abort(400)
     d = request.get_json(force=True)
-    r = store.update(scan_id, verdict=d.get("verdict", ""),
-                     final_label=d.get("final_label") or r["human_label"],
+    final = d.get("final_label") or r["human_label"]
+    r = store.update(scan_id, verdict=d.get("verdict", ""), final_label=final,
+                     final_result=_human_text(final, r["human_other_text"]) if final == r["human_label"] else text(final),
                      notes=d.get("notes", ""), reviewed_at=now(), status="done")
     models.maybe_autotrain()            # semi-automatic: trains a candidate, never activates it
     return jsonify(public(r))
