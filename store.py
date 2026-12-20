@@ -70,10 +70,13 @@ class Store:
             w.writerows(self.rows)
         os.replace(tmp, self.path)
 
-    def next_id(self):
+    def next_id(self, taken=None):
+        """S<date>-0001, S<date>-0002 ... never one already used (in the records, or
+        by `taken(id)` - e.g. a picture left on disk)."""
         day = datetime.now().strftime('%Y%m%d')
-        n = sum(r["scan_id"].startswith(f"S{day}-") for r in self.rows) + 1
-        while any(r["scan_id"] == f"S{day}-{n:04d}" for r in self.rows):
+        used = {r["scan_id"] for r in self.rows}
+        n = sum(sid.startswith(f"S{day}-") for sid in used) + 1
+        while f"S{day}-{n:04d}" in used or (taken and taken(f"S{day}-{n:04d}")):
             n += 1
         return f"S{day}-{n:04d}"
 

@@ -18,6 +18,7 @@ How a scan flows
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ import sys
 import threading
 import time
 import webbrowser
+from urllib.parse import quote
 
 import cv2
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
@@ -154,7 +156,8 @@ def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
         img = cv2.imread(path)
     if img is None:
         raise ValueError("cannot read image")
-    scan_id = store.next_id()
+    # never reuse a number whose picture is still on disk (e.g. after "delete all data")
+    scan_id = store.next_id(taken=lambda sid: os.path.exists(os.path.join(IMAGES, sid + ".png")))
     if sheet_id:
         orig = sheet_id + ".png"                       # original = the whole sheet
     else:
@@ -193,10 +196,28 @@ def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
     return store.add(row)
 
 
-def next_sheet_id():
-    day = time.strftime("%Y%m%d")
+def clean_name(filename: str) -> str:
+    """A readable, file-safe name from the uploaded file: "Run 14 (Meir).jpg" -> "Run_14_Meir"."""
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    stem = re.sub(r"[^\w\-]+", "_", stem, flags=re.UNICODE).strip("_-")
+    return stem[:60]
+
+
+def next_sheet_id(filename: str = ""):
+    """The set is named after the file that was uploaded. Same name twice -> name_v2, name_v3...
+    Without a usable file name: SET<date>-001."""
     taken = {r["sheet_id"] for r in store.all()} | {
-        os.path.splitext(f)[0] for f in os.listdir(SHEETS)}
+        os.path.splitext(f)[0] for f in os.listdir(SHEETS)} | {
+        os.path.splitext(f)[0] for f in os.listdir(ORIG)}
+    base = clean_name(filename)
+    if base:
+        if base not in taken:
+            return base
+        n = 2
+        while f"{base}_v{n}" in taken:
+            n += 1
+        return f"{base}_v{n}"
+    day = time.strftime("%Y%m%d")
     n = 1
     while f"SET{day}-{n:03d}" in taken:
         n += 1
@@ -220,7 +241,7 @@ def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "") -> li
     if img is None:
         raise ValueError("cannot read image")
     layout = layout or load_settings()["layout"]
-    sheet_id = sheet_id or next_sheet_id()
+    sheet_id = sheet_id or next_sheet_id(path)
     shutil.copy2(path, os.path.join(ORIG, sheet_id + os.path.splitext(path)[1].lower()))
     cv2.imwrite(os.path.join(SHEETS, sheet_id + ".png"), img)
     return _split_and_ingest(sheet_id, img, layout, os.path.basename(path))
@@ -286,8 +307,15 @@ def public(r: dict) -> dict:
         out["ai_top3"] = json.loads(r["ai_top3"] or "{}")
         out["ai_band"] = json.loads(r["ai_band"] or "null")
         out["ai_reasons"] = [x for x in r["ai_reasons"].split(" | ") if x]
-        out["annotated"] = f"/annotated/{r['scan_id']}.png"
+        out["annotated"] = f"/annotated/{r['scan_id']}.png?v={quote(r.get('scanned_at', ''))}"
     return out
+
+
+@app.after_request
+def _no_image_cache(resp):
+    if request.path.startswith(("/images/", "/annotated/", "/sheets/")):
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
 
 
 @app.get("/")

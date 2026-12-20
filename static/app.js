@@ -7,6 +7,7 @@ let current = null;        // scan on screen
 let mode = "first";        // first | edit | result
 let shownAt = 0;           // for measuring reading time
 const trail = [];          // scans finished in this session, for "← Previous scan"
+const imgUrl = (s) => `/images/${s.image_file}?v=${encodeURIComponent(s.scanned_at || "")}`;
 const sheetLine = (s) => s.sheet_id ? `Set ${s.sheet_id} · sample ${s.sheet_position} · ` : "";
 const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 // status -> [badge class, short text]
@@ -119,7 +120,7 @@ async function openScan(id) {
   $("#sampleId").textContent = s.sample_id;
   $("#scanTime").textContent = `Scanned ${s.scanned_at}`;
   show("stateRead");
-  if (loadImage.src !== `/images/${s.image_file}`) loadImage(`/images/${s.image_file}`);
+  if (loadImage.src !== imgUrl(s)) loadImage(imgUrl(s));
   renderStrip(s);
   renderQueue();
   if (s.status === "pending") startForm("first");
@@ -129,7 +130,7 @@ async function openScan(id) {
 async function renderStrip(s) {
   const el = $("#strip");
   if (!s.sheet_id) { el.classList.add("hidden"); return; }
-  const sh = await api(`/api/sheet/${s.sheet_id}`);
+  const sh = await api(`/api/sheet/${encodeURIComponent(s.sheet_id)}`);
   if (!current || current.sheet_id !== s.sheet_id) return;
   el.classList.remove("hidden");
   el.innerHTML = sh.samples.map((x) => {
@@ -221,7 +222,7 @@ function setReveal(s) {
 $("#bandToggle").onchange = () => setReveal(current);
 $("#annotToggle").onchange = (e) => {
   if (!current || !current.annotated) return;
-  $("#aiImg").src = e.target.checked ? current.annotated : `/images/${current.image_file}`;
+  $("#aiImg").src = e.target.checked ? current.annotated : imgUrl(current);
   setReveal(current);
 };
 $("#humanImg").onclick = $("#aiImg").onclick = (e) => {
@@ -394,9 +395,9 @@ function showResult(s) {
   hide("#sheetBtn2", !s.sheet_id);
 
   // images: left = the scan as read, right = the same scan with the model's band marked
-  $("#humanImg").src = `/images/${s.image_file}`;
+  $("#humanImg").src = imgUrl(s);
   $("#annotToggle").checked = false;
-  $("#aiImg").src = `/images/${s.image_file}`;
+  $("#aiImg").src = imgUrl(s);
   setReveal(s);
   hide(".vs", !hasModel);
   $(".compare").classList.toggle("one", !hasModel);
@@ -753,7 +754,7 @@ async function openSheet(id, highlight) {
   const sh = await api(`/api/sheet/${id}`);
   sheetOpen = sh;
   $("#sheetTitle").textContent = id;
-  $("#sheetImg").src = `/sheets/${id}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
+  $("#sheetImg").src = `/sheets/${encodeURIComponent(id)}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
   const st = STATUS;
   $("#sheetGrid").style.gridTemplateColumns = `repeat(${Math.min(+sh.layout.split("x")[1], 5)}, 1fr)`;
   $("#sheetGrid").innerHTML = sh.samples.map((x) => {
@@ -777,7 +778,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSheet
 $("#sheetBtn").onclick = () => current && openSheet(current.sheet_id, +current.sheet_position);
 $("#resplitBtn").onclick = async () => {
   if (!sheetOpen) return;
-  const r = await fetch(`/api/sheet/${sheetOpen.sheet_id}/resplit`, {
+  const r = await fetch(`/api/sheet/${encodeURIComponent(sheetOpen.sheet_id)}/resplit`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layout: $("#layoutSel").value }) });
   const d = await r.json();
   if (!r.ok) { toast(d.error || "Re-cut failed"); return; }
