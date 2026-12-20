@@ -87,7 +87,11 @@ def main():
 
     clf.fit(X, y)                      # final model on all data
     GelModel(clf, labels).save(args.out)
-    print(f"\nsaved model -> {args.out}")
+    # keep the features of this base dataset: later model updates in the app
+    # retrain on  base features + the lab's verified gels  (images not needed)
+    feats = os.path.join(os.path.dirname(args.out), "base_features.npz")
+    np.savez_compressed(feats, X=X.astype(np.float32), y=y.astype(str))
+    print(f"\nsaved model -> {args.out}\nsaved base features -> {feats}")
 
 
 if __name__ == "__main__":

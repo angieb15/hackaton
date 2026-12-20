@@ -126,10 +126,14 @@ def _longest_run(mask: np.ndarray) -> tuple[int, int]:
 def find_gel_box(stain: np.ndarray, cfg: Config) -> tuple[int, int, int, int]:
     """Bounding box of the gel: the largest continuous block of stained rows/cols
     (this skips printed lane labels above the gel)."""
+    # threshold adapts to pale gels (light stain / low contrast photos):
+    # half of the typical gel level, but never above the configured value
     rows = uniform_filter1d(np.median(stain, axis=1), 5)
-    y0, y1 = _longest_run(rows > cfg.gel_threshold)
+    thr = max(4.0, min(cfg.gel_threshold, 0.5 * float(np.percentile(rows, 90))))
+    y0, y1 = _longest_run(rows > thr)
     cols = uniform_filter1d(np.median(stain[y0:y1], axis=0), 5)
-    x0, x1 = _longest_run(cols > cfg.gel_threshold)
+    thr_c = max(4.0, min(cfg.gel_threshold, 0.5 * float(np.percentile(cols, 90))))
+    x0, x1 = _longest_run(cols > thr_c)
     pad_y, pad_x = int(0.02 * (y1 - y0)), int(0.01 * (x1 - x0))
     return x0 + pad_x, y0 + pad_y, x1 - pad_x, y1 - pad_y
 

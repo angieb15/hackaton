@@ -13,7 +13,7 @@ FIELDS = [
     "scan_id", "sample_id", "image_file", "original_file", "scanned_at",
     # computer (saved at scan time, hidden from the user until they answer)
     "ai_label", "ai_call", "ai_category", "ai_confidence", "ai_source",
-    "ai_rule_label", "ai_model_label", "ai_top3", "ai_reasons",
+    "ai_rule_label", "ai_model_label", "ai_model_version", "ai_top3", "ai_reasons",
     # human
     "operator", "human_detected", "human_label", "human_other_text", "human_at",
     "human_seconds",

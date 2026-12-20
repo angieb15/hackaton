@@ -30,7 +30,7 @@ import cv2
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 from gel_analyzer import analyze, draw
-from model import GelModel
+from retrain import ModelManager
 from store import LABEL_TEXT, Store, now
 
 # RES  = read-only program files (static/, models/) - inside the .app when packaged
@@ -58,7 +58,7 @@ for d in (INBOX, IMAGES, ANNOT, ORIG):
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 store = Store(os.path.join(STORAGE, "records.csv"))
-model = GelModel.load()
+models = ModelManager(DATA, store)      # active model + versions + retraining
 app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
 
 # the page polls /api/queue and /api/stats every few seconds - keep them out of the terminal
@@ -99,16 +99,17 @@ def ingest(path: str, sample_id: str = "") -> dict:
     res = analyze(img)
     cv2.imwrite(os.path.join(ANNOT, scan_id + ".png"), draw(img, res, caption=False))
     rl = rule_label(res)
-    ai_label, conf, src, top3, ml = rl, res.confidence, "rules", {}, ""
-    if model is not None:
-        ml, mconf, top3 = model.predict(img)
-        ai_label, conf, src = ml, mconf, "model"
+    ai_label, conf, src, top3, ml, ver = rl, res.confidence, "rules", {}, "", "rules"
+    gm = models.model
+    if gm is not None:
+        ml, mconf, top3 = gm.predict(img)
+        ai_label, conf, src, ver = ml, mconf, "model", models.active
     row = dict(
         scan_id=scan_id, sample_id=sample_id or os.path.splitext(os.path.basename(path))[0],
         image_file=scan_id + ".png", original_file=os.path.basename(path), scanned_at=now(),
         ai_label=ai_label, ai_call=LABEL_TEXT.get(ai_label, ai_label), ai_category=res.category,
         ai_confidence=round(conf, 3), ai_source=src, ai_rule_label=rl, ai_model_label=ml,
-        ai_top3=json.dumps(top3, ensure_ascii=False),
+        ai_top3=json.dumps(top3, ensure_ascii=False), ai_model_version=ver,
         ai_reasons=" | ".join(res.reasons), status="pending",
     )
     return store.add(row)
@@ -186,7 +187,9 @@ def labels():
 def queue():
     rows = store.all()
     pending = [public(r) for r in rows if r["status"] == "pending"]
-    return jsonify(pending=pending, total=len(rows), model=bool(model))
+    return jsonify(pending=pending, total=len(rows), model=bool(models.model),
+                   model_version=models.active,
+                   candidate_waiting=bool(models.pending_candidate()))
 
 
 @app.get("/api/scan/<scan_id>")
@@ -243,6 +246,7 @@ def verdict(scan_id):
     r = store.update(scan_id, verdict=d.get("verdict", ""),
                      final_label=d.get("final_label") or r["human_label"],
                      notes=d.get("notes", ""), reviewed_at=now(), status="done")
+    models.maybe_autotrain()            # semi-automatic: trains a candidate, never activates it
     return jsonify(public(r))
 
 
@@ -264,12 +268,12 @@ def stats():
                    match_rate=round(match / n, 3) if n else None,
                    correct_rate=round(ok / judged, 3) if judged else None,
                    avg_seconds=round(sum(secs) / len(secs), 1) if secs else None,
-                   model=bool(model))
+                   model=bool(models.model), model_version=models.active)
 
 
 @app.get("/api/info")
 def info():
-    return jsonify(data_dir=DATA, inbox=INBOX, records=store.path, model=bool(model))
+    return jsonify(data_dir=DATA, inbox=INBOX, records=store.path, model=bool(models.model))
 
 
 @app.post("/api/open-inbox")
@@ -281,6 +285,54 @@ def open_inbox():
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 500
     return jsonify(ok=True)
+
+
+# --------------------------------------------------------------------------- #
+# model updates (semi-automatic: training is automatic, activation needs approval)
+# --------------------------------------------------------------------------- #
+def _name(d):
+    name = (d.get("name") or "").strip()
+    if not name:
+        abort(400, "name required")
+    return name
+
+
+@app.get("/api/model/status")
+def model_status():
+    return jsonify(models.summary())
+
+
+@app.post("/api/model/train")
+def model_train():
+    started = models.start_training(trigger="ידני: " + (request.get_json(silent=True) or {}).get("name", ""))
+    return jsonify(started=started, state=models.state)
+
+
+@app.post("/api/model/approve")
+def model_approve():
+    d = request.get_json(force=True)
+    try:
+        info = models.approve(d["version"], _name(d), d.get("note", ""))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True, active=info["version"])
+
+
+@app.post("/api/model/reject")
+def model_reject():
+    d = request.get_json(force=True)
+    try:
+        models.reject(d["version"], _name(d), d.get("reason", ""))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(ok=True)
+
+
+@app.post("/api/model/settings")
+def model_settings():
+    d = request.get_json(force=True)
+    models.set_threshold(d.get("threshold", 200))
+    return jsonify(ok=True, threshold=models.reg["threshold"])
 
 
 @app.get("/api/export.csv")
@@ -297,7 +349,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     threading.Thread(target=watch_inbox, daemon=True).start()
     print(f"Second Look running: http://localhost:{a.port}   (drop scans into {INBOX})")
-    print("model:", "trained model loaded" if model else "rule-based (no model yet)")
+    print("model:", f"version {models.active}" if models.model else "rule-based (no model yet)")
     if not a.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(f"http://localhost:{a.port}")).start()
     app.run(host="127.0.0.1", port=a.port, debug=False, threaded=True)

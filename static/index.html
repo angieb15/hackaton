@@ -20,6 +20,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-view="read" role="tab">פענוח</button>
     <button class="tab" data-view="history" role="tab">היסטוריה ונתונים</button>
+    <button class="tab" data-view="model" role="tab">עדכון מודל <span class="tab-dot hidden" id="tabDot" title="מודל חדש ממתין לאישור"></span></button>
   </nav>
   <div class="top-actions">
     <div class="chip" id="chipPending" title="סריקות שממתינות לפענוח"><span class="dot"></span><b id="statPending">0</b> ממתינות</div>
@@ -194,6 +195,104 @@
       </table>
     </div>
   </section>
+</main>
+
+<!-- ======================= MODEL VIEW ======================= -->
+<main id="view-model" class="view hidden">
+  <div class="model-wrap">
+    <div class="model-top">
+      <div>
+        <h1>עדכון מודל מבוקר</h1>
+        <p class="muted">המערכת לומדת מהג׳לים שאומתו במעבדה. האימון אוטומטי, אבל מודל חדש מופעל רק אחרי אישור של מנהל/ת המעבדה.</p>
+      </div>
+      <label class="mgr">
+        <span>מנהל/ת מעבדה (לאישורים)</span>
+        <input id="mgrName" placeholder="שם מלא" autocomplete="off">
+      </label>
+    </div>
+
+    <section class="mcards">
+      <article class="card mcard">
+        <div class="k-l">המודל הפעיל</div>
+        <div class="big-ver" id="activeVer">—</div>
+        <div class="small muted" id="activeMeta"></div>
+      </article>
+      <article class="card mcard">
+        <div class="k-l">ג׳לים מאומתים חדשים מאז האימון האחרון</div>
+        <div class="big-ver"><span id="newCount">0</span><span class="of"> / <span id="thrCount">200</span></span></div>
+        <div class="pbar"><i id="newBar"></i></div>
+        <div class="small muted">כשמגיעים לסף, המערכת מאמנת מודל מועמד <b>לבד</b> ומחכה לאישור.</div>
+        <div class="row-actions">
+          <button class="btn" id="trainNow">אימון מודל מועמד עכשיו</button>
+          <label class="thr">סף <input type="number" id="thrInput" min="10" step="10"> <button class="link" id="thrSave">שמירה</button></label>
+        </div>
+      </article>
+      <article class="card mcard">
+        <div class="k-l">נתוני הלמידה מהמעבדה</div>
+        <dl class="meta" id="dataMeta"></dl>
+        <div class="gold-warn hidden" id="goldWarn"></div>
+      </article>
+    </section>
+
+    <section class="card training hidden" id="trainingBox">
+      <div class="spinner"></div>
+      <div class="grow">
+        <b>מאמן מודל מועמד…</b> <span class="muted" id="trainStage"></span>
+        <div class="pbar"><i id="trainBar"></i></div>
+      </div>
+    </section>
+    <div class="banner bad hidden" id="trainError"></div>
+
+    <section class="card candidate hidden" id="candBox">
+      <div class="cand-head">
+        <div>
+          <div class="eyebrow">ממתין לאישור</div>
+          <h2>מודל מועמד <span id="candVer"></span></h2>
+          <div class="small muted" id="candMeta"></div>
+        </div>
+        <div class="banner" id="candRec"></div>
+      </div>
+      <div class="cmp-grid">
+        <table class="cmp">
+          <thead><tr><th>מדד על סט הבדיקה הקבוע</th><th>פעיל (<span id="oldVerLbl"></span>)</th><th>מועמד (<span id="newVerLbl"></span>)</th><th></th></tr></thead>
+          <tbody id="cmpBody"></tbody>
+        </table>
+        <div>
+          <h4 class="mini-h">זיהוי לפי סוג (recall)</h4>
+          <table class="cmp small-t"><thead><tr><th>אבחנה</th><th>n</th><th>פעיל</th><th>מועמד</th></tr></thead><tbody id="classBody"></tbody></table>
+        </div>
+      </div>
+      <div class="approve-row">
+        <label class="grow">הערה (אופציונלי)
+          <input id="approveNote" placeholder="למשל: נבדק מול 40 ג׳לים מהחודש האחרון">
+        </label>
+        <label class="ack hidden" id="ackWrap"><input type="checkbox" id="ackBox"> אני מאשר/ת למרות האזהרה</label>
+        <button class="btn ok" id="approveBtn">אישור והפעלת המודל</button>
+        <button class="btn danger" id="rejectBtn">דחייה</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="sec-h">גרסאות המודל</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>גרסה</th><th>נוצר</th><th>הפעלה</th><th>נתוני אימון</th><th>דיוק בסט הבדיקה</th><th>פספוסים</th><th>סטטוס</th><th>אושר ע״י</th><th></th></tr></thead>
+          <tbody id="verBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <details class="card how">
+      <summary>איך עובד העדכון המבוקר?</summary>
+      <ol>
+        <li><b>איסוף:</b> כל ג׳ל שפוענח וקיבל אבחנה סופית מאומתת הוא דוגמה חדשה ללמידה.</li>
+        <li><b>סט בדיקה קבוע:</b> 20% מהג׳לים המאומתים נבחרים קבוע לבדיקה בלבד – המודל לעולם לא לומד מהם, כדי שההשוואה תהיה הוגנת.</li>
+        <li><b>אימון אוטומטי:</b> כשמצטברים מספיק ג׳לים חדשים (הסף), נבנה מודל מועמד מהנתונים המקוריים + נתוני המעבדה. מקרים שבהם המחשב טעה מקבלים משקל ×3 – מהם לומדים הכי הרבה.</li>
+        <li><b>השוואה:</b> המועמד והמודל הפעיל נבדקים על אותו סט. ההמלצה חיובית רק אם הדיוק לא ירד <u>וגם</u> אין יותר פספוסים של פסים מונוקלונליים.</li>
+        <li><b>אישור אנושי:</b> שום דבר לא משתנה בלי אישור מנהל/ת המעבדה. כל גרסה נשמרת, אפשר לחזור לכל גרסה קודמת, וכל סריקה רושמת איזו גרסה נתנה את התשובה.</li>
+      </ol>
+    </details>
+  </div>
 </main>
 
 <!-- ======================= CHOOSE DIALOG ======================= -->

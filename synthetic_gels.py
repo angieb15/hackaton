@@ -64,7 +64,17 @@ def lane_profiles(label: str, h: int, rng: np.random.Generator) -> dict:
     return prof
 
 
-def render(label: str, rng: np.random.Generator, W=700, H=420) -> np.ndarray:
+# "lab" style = a different lab set-up (other stain, camera, contrast) - used to
+# test that the app's model-update loop adapts to a new lab's images.
+STYLES = {
+    "default": dict(W=700, H=420, color=(0.25, 0.85, 1.0), contrast=1.0, noise=(1, 4)),
+    "lab": dict(W=820, H=520, color=(0.55, 0.75, 0.6), contrast=0.6, noise=(3, 7)),
+}
+
+
+def render(label: str, rng: np.random.Generator, W=700, H=420, style="default") -> np.ndarray:
+    st = STYLES[style]
+    W, H = st["W"], st["H"]
     gx0, gy0 = int(rng.uniform(30, 50)), int(rng.uniform(70, 90))
     gx1, gy1 = W - int(rng.uniform(30, 50)), H - int(rng.uniform(25, 40))
     gh, gw = gy1 - gy0, gx1 - gx0
@@ -84,11 +94,13 @@ def render(label: str, rng: np.random.Generator, W=700, H=420) -> np.ndarray:
     # illumination gradient + noise + blur (camera / light box)
     yy, xx = np.mgrid[0:H, 0:W]
     stain += rng.uniform(-8, 8) * (xx / W) + rng.uniform(-8, 8) * (yy / H)
-    stain += rng.normal(0, rng.uniform(1, 4), stain.shape)
+    stain *= st["contrast"]
+    stain += rng.normal(0, rng.uniform(*st["noise"]), stain.shape)
     stain = cv2.GaussianBlur(stain, (0, 0), rng.uniform(0.8, 1.8))
     stain = np.clip(stain, 0, 240)
 
-    img = np.stack([255 - 0.25 * stain, 255 - 0.85 * stain, 255 - stain], -1)  # BGR, blue dye
+    cb, cg, cr = st["color"]
+    img = np.stack([255 - cb * stain, 255 - cg * stain, 255 - cr * stain], -1)  # BGR dye colour
     img = np.clip(img, 0, 255).astype(np.uint8)
     for i, t in enumerate(["SP", "G", "A", "M", "K", "L"]):   # lane labels above gel
         cv2.putText(img, t, (int(gx0 + (i + 0.35) * slot), gy0 - 25),
@@ -101,14 +113,14 @@ def render(label: str, rng: np.random.Generator, W=700, H=420) -> np.ndarray:
     return cv2.imdecode(enc, cv2.IMREAD_COLOR)
 
 
-def make_dataset(n: int, out: str, seed: int = 0, neg_frac: float = 0.3):
+def make_dataset(n: int, out: str, seed: int = 0, neg_frac: float = 0.3, style: str = "default"):
     rng = np.random.default_rng(seed)
     os.makedirs(out, exist_ok=True)
     rows = []
     for i in range(n):
         label = "negative" if rng.random() < neg_frac else rng.choice(LABELS[1:])
         fn = f"gel_{i:04d}.png"
-        cv2.imwrite(os.path.join(out, fn), render(label, rng))
+        cv2.imwrite(os.path.join(out, fn), render(label, rng, style=style))
         rows.append((fn, label))
     with open(os.path.join(out, "labels.csv"), "w", newline="") as f:
         csv.writer(f).writerows([("filename", "label"), *rows])
@@ -120,6 +132,7 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--out", default="data/synthetic")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--style", default="default", choices=list(STYLES))
     a = ap.parse_args()
-    rows = make_dataset(a.n, a.out, a.seed)
+    rows = make_dataset(a.n, a.out, a.seed, style=a.style)
     print(f"wrote {len(rows)} gels to {a.out}")

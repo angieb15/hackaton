@@ -43,9 +43,9 @@ function requireOperator() {
 /* ---------------- tabs ---------------- */
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
-  $("#view-read").classList.toggle("hidden", b.dataset.view !== "read");
-  $("#view-history").classList.toggle("hidden", b.dataset.view !== "history");
+  ["read", "history", "model"].forEach((v) => $("#view-" + v).classList.toggle("hidden", b.dataset.view !== v));
   if (b.dataset.view === "history") loadHistory();
+  if (b.dataset.view === "model") loadModel();
 }));
 
 /* ---------------- queue + polling ---------------- */
@@ -56,7 +56,8 @@ async function refreshQueue() {
     const fresh = q.pending.filter((x) => !known.has(x.scan_id));
     queue = q.pending;
     renderQueue();
-    $("#statEngine").textContent = q.model ? "מודל מאומן" : "כללים";
+    $("#statEngine").textContent = q.model ? `מודל ${q.model_version}` : "כללים";
+    $("#tabDot").classList.toggle("hidden", !q.candidate_waiting);
     const idle = !current && $("#stateCompare").classList.contains("hidden");
     if (idle) {
       queue.length ? openScan(queue[0].scan_id) : show("stateEmpty");   // new scan opens by itself
@@ -225,7 +226,7 @@ function showCompare(s) {
   $("#confText").textContent = `ביטחון ${pct(conf)}`;
   const top = Object.entries(s.ai_top3 || {}).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
   $("#aiMeta").innerHTML = `
-    <dt>מנוע</dt><dd>${s.ai_source === "model" ? "מודל מאומן" : "כללי פענוח"}</dd>
+    <dt>מנוע</dt><dd>${s.ai_source === "model" ? `מודל ${esc(s.ai_model_version || "")}` : "כללי פענוח"}</dd>
     ${top ? `<dt>אפשרויות</dt><dd>${top}</dd>` : ""}
     <dt>כללי פענוח</dt><dd>${esc(labelText(s.ai_rule_label))}</dd>
     <dt>נשמר</dt><dd>${esc(s.scanned_at)}</dd>`;
@@ -332,6 +333,137 @@ function renderHistory() {
 }
 $("#search").oninput = renderHistory;
 $("#filter").onchange = renderHistory;
+
+/* ---------------- model updates (semi-automatic) ---------------- */
+const mgr = $("#mgrName");
+mgr.value = localStorage.getItem("sl_manager") || "";
+mgr.addEventListener("input", () => { localStorage.setItem("sl_manager", mgr.value.trim()); mgr.classList.remove("need"); });
+function requireManager() {
+  if (mgr.value.trim()) return mgr.value.trim();
+  mgr.classList.add("need"); mgr.focus(); toast("נא להזין שם מנהל/ת מעבדה לאישור");
+  return null;
+}
+const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+const accTxt = (m) => (m ? pct(m.accuracy) : "–");
+const statusTxt = { active: "פעיל", candidate: "ממתין לאישור", retired: "קודם", rejected: "נדחה", superseded: "הוחלף" };
+let modelPoll = null, lastModel = null;
+
+async function loadModel() {
+  const s = await api("/api/model/status");
+  lastModel = s;
+  const act = s.versions.find((v) => v.version === s.active) || {};
+  $("#activeVer").textContent = s.active;
+  $("#activeMeta").innerHTML = `${act.approved_by ? `אושר ע״י <b>${esc(act.approved_by)}</b> · ${esc(act.approved_at)}<br>` : esc(act.trigger || "")}
+    ${act.n_base ? `${act.n_base} דוגמאות מקור` : ""}${act.n_lab ? ` + ${act.n_lab} ג׳לים מהמעבדה` : ""}`;
+
+  const c = s.counts;
+  $("#newCount").textContent = c.new;
+  $("#thrCount").textContent = c.threshold;
+  if (document.activeElement !== $("#thrInput")) $("#thrInput").value = c.threshold;
+  $("#newBar").style.width = Math.min(100, (c.new / c.threshold) * 100) + "%";
+  $("#dataMeta").innerHTML = `
+    <dt>ג׳לים מאומתים</dt><dd><b>${c.verified}</b></dd>
+    <dt>לאימון</dt><dd>${c.train}</dd>
+    <dt>סט בדיקה קבוע</dt><dd>${c.gold}</dd>
+    <dt>אי-התאמות (משקל ×3)</dt><dd>${c.disagreements}</dd>`;
+  const gw = $("#goldWarn");
+  gw.classList.toggle("hidden", c.gold >= s.min_gold);
+  gw.textContent = `סט הבדיקה קטן (${c.gold} ג׳לים). להשוואה אמינה מומלץ לפחות ${s.min_gold}.`;
+
+  // training progress
+  const st = s.state;
+  $("#trainingBox").classList.toggle("hidden", !st.running);
+  $("#trainStage").textContent = st.stage ? `· ${st.stage}` : "";
+  $("#trainBar").style.width = Math.round((st.progress || 0) * 100) + "%";
+  $("#trainNow").disabled = st.running;
+  $("#trainError").classList.toggle("hidden", !st.error);
+  $("#trainError").textContent = st.error ? `האימון נכשל: ${st.error}` : "";
+
+  renderCandidate(s.candidate, s);
+  renderVersions(s);
+  $("#tabDot").classList.toggle("hidden", !s.candidate);
+
+  clearTimeout(modelPoll);
+  if (!$("#view-model").classList.contains("hidden")) modelPoll = setTimeout(loadModel, st.running ? 1000 : 4000);
+}
+
+function renderCandidate(cd, s) {
+  $("#candBox").classList.toggle("hidden", !cd);
+  if (!cd) return;
+  $("#candVer").textContent = cd.version;
+  $("#candMeta").innerHTML = `${esc(cd.trigger)} · נוצר ${esc(cd.created_at)}<br>
+    נתוני אימון: ${cd.n_base} דוגמאות מקור + <b>${cd.n_lab}</b> ג׳לים מהמעבדה (${cd.n_disagreements || 0} אי-התאמות במשקל ×3)`;
+  const rec = cd.recommendation || {};
+  $("#candRec").className = `banner ${rec.level || "warn"}`;
+  $("#candRec").textContent = rec.text || "";
+  $("#oldVerLbl").textContent = cd.compared_with; $("#newVerLbl").textContent = cd.version;
+
+  const o = cd.active_metrics, n = cd.metrics;
+  const delta = (a, b, higherBetter) => {
+    if (a == null || b == null) return "";
+    if (a === b) return '<span class="delta same">ללא שינוי</span>';
+    const good = higherBetter ? b > a : b < a;
+    return `<span class="delta ${good ? "up" : "down"}">${good ? "▲ שיפור" : "▼ הרעה"}</span>`;
+  };
+  $("#cmpBody").innerHTML = n ? `
+    <tr><td>גודל סט הבדיקה</td><td>${o ? o.n : "–"}</td><td>${n.n}</td><td></td></tr>
+    <tr><td>דיוק (התאמה לאבחנה הסופית)</td><td>${accTxt(o)}</td><td>${accTxt(n)}</td><td>${delta(o && o.accuracy, n.accuracy, true)}</td></tr>
+    <tr><td>פסים מונוקלונליים שפוספסו</td><td>${o ? o.missed_positive : "–"}</td><td>${n.missed_positive}</td><td>${delta(o && o.missed_positive, n.missed_positive, false)}</td></tr>
+    <tr><td>זיהוי שגוי של פס (חיובי כוזב)</td><td>${o ? o.false_positive : "–"}</td><td>${n.false_positive}</td><td>${delta(o && o.false_positive, n.false_positive, false)}</td></tr>`
+    : `<tr><td colspan="4" class="muted">אין עדיין ג׳לים בסט הבדיקה הקבוע</td></tr>`;
+  const classes = n ? Object.keys(n.per_class) : [];
+  $("#classBody").innerHTML = classes.map((k) => {
+    const a = o && o.per_class[k] ? pct(o.per_class[k].recall) : "–";
+    return `<tr><td><bdi>${esc(labelText(k))}</bdi></td><td>${n.per_class[k].n}</td><td>${a}</td><td><b>${pct(n.per_class[k].recall)}</b></td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted">—</td></tr>`;
+
+  const needAck = !rec.ok || rec.level === "warn";
+  $("#ackWrap").classList.toggle("hidden", !needAck);
+  $("#approveBtn").dataset.version = cd.version;
+  $("#rejectBtn").dataset.version = cd.version;
+}
+
+function renderVersions(s) {
+  $("#verBody").innerHTML = s.versions.map((v) => `
+    <tr>
+      <td><b class="lbl">${esc(v.version)}</b></td>
+      <td>${esc(v.created_at)}</td>
+      <td class="small">${esc(v.trigger || "")}</td>
+      <td class="small">${v.n_base || 0} מקור${v.n_lab ? ` + ${v.n_lab} מעבדה` : ""}</td>
+      <td>${v.metrics ? `${pct(v.metrics.accuracy)} <span class="muted small">(n=${v.metrics.n})</span>` : "–"}</td>
+      <td>${v.metrics ? v.metrics.missed_positive : "–"}</td>
+      <td><span class="st ${v.status}">${statusTxt[v.status] || v.status}</span></td>
+      <td>${esc(v.approved_by || "—")}${v.notes ? `<div class="small muted">${esc(v.notes)}</div>` : ""}</td>
+      <td>${v.status === "retired" ? `<button class="link" data-rollback="${esc(v.version)}">החזרה לגרסה זו</button>` : ""}</td>
+    </tr>`).join("");
+  $$("[data-rollback]").forEach((b) => b.onclick = async () => {
+    const name = requireManager(); if (!name) return;
+    if (!confirm(`להחזיר את המודל הפעיל לגרסה ${b.dataset.rollback}?`)) return;
+    await post("/api/model/approve", { version: b.dataset.rollback, name, note: "החזרה לגרסה קודמת" });
+    toast(`המודל הפעיל הוחזר לגרסה ${b.dataset.rollback}`); loadModel(); refreshQueue();
+  });
+}
+
+$("#trainNow").onclick = async () => {
+  const c = lastModel && lastModel.counts;
+  if (c && c.new < c.threshold && !confirm(`יש רק ${c.new} ג׳לים חדשים (הסף הוא ${c.threshold}). לאמן בכל זאת?`)) return;
+  await post("/api/model/train", { name: mgr.value.trim() });
+  loadModel();
+};
+$("#thrSave").onclick = async () => { await post("/api/model/settings", { threshold: +$("#thrInput").value }); toast("הסף נשמר"); loadModel(); };
+$("#approveBtn").onclick = async (e) => {
+  const name = requireManager(); if (!name) return;
+  if (!$("#ackWrap").classList.contains("hidden") && !$("#ackBox").checked) { toast("יש לסמן אישור למרות האזהרה"); return; }
+  const v = e.currentTarget.dataset.version;
+  await post("/api/model/approve", { version: v, name, note: $("#approveNote").value.trim() });
+  $("#approveNote").value = ""; $("#ackBox").checked = false;
+  toast(`מודל ${v} הופעל ✓ — הסריקות הבאות ינותחו בו`); loadModel(); refreshQueue();
+};
+$("#rejectBtn").onclick = async (e) => {
+  const name = requireManager(); if (!name) return;
+  await post("/api/model/reject", { version: e.currentTarget.dataset.version, name, reason: $("#approveNote").value.trim() });
+  $("#approveNote").value = ""; toast("המודל המועמד נדחה. המודל הפעיל לא השתנה."); loadModel();
+};
 
 /* ---------------- init ---------------- */
 (async () => {
