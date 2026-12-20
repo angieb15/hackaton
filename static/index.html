@@ -114,6 +114,10 @@
           <svg viewBox="0 0 24 24"><path d="M9.1 9a3 3 0 015.8 1c0 2-3 2.5-3 4.5M12 18h.01"/></svg>
           <span><b>Unclear</b></span>
         </button>
+        <button class="big retake" id="btnRetake">
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span><b>Photo retake needed</b></span>
+        </button>
       </div>
     </div>
 
@@ -181,6 +185,7 @@
           <option value="match">Match</option>
           <option value="mismatch">Mismatch</option>
           <option value="pending">Pending</option>
+          <option value="retake">Retake needed</option>
         </select>
         <a class="btn primary" href="/api/export.csv" id="exportBtn">
           <svg viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>

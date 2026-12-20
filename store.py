@@ -28,6 +28,7 @@ LABEL_TEXT = {
     "M-K": "IgM κ", "M-L": "IgM λ",
     "free-K": "Free κ light chain", "free-L": "Free λ light chain",
     "biclonal": "Biclonal", "review": "Needs further review", "other": "Other",
+    "retake": "Photo retake needed",
 }
 
 

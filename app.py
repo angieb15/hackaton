@@ -225,10 +225,16 @@ def human(scan_id):
     if r["human_label"]:
         return jsonify(public(r))                       # answer is final once given
     d = request.get_json(force=True)
-    detected = d.get("detected")                       # yes / no / unclear
-    label = {"no": "negative", "unclear": "review"}.get(detected, d.get("label", ""))
+    detected = d.get("detected")                       # yes / no / unclear / retake
+    label = {"no": "negative", "unclear": "review", "retake": "retake"}.get(detected, d.get("label", ""))
     if not label:
         abort(400)
+    if label == "retake":
+        # image not usable: not compared, not counted, not used for training
+        r = store.update(scan_id, operator=d.get("operator", ""), human_detected=detected,
+                         human_label=label, human_at=now(), human_seconds=d.get("seconds", ""),
+                         auto_match="", final_label="retake", reviewed_at=now(), status="retake")
+        return jsonify(public(r))
     r = store.update(scan_id, operator=d.get("operator", ""), human_detected=detected,
                      human_label=label, human_other_text=d.get("other_text", ""),
                      human_at=now(), human_seconds=d.get("seconds", ""),
@@ -257,7 +263,7 @@ def records():
 
 @app.get("/api/stats")
 def stats():
-    rows = [r for r in store.all() if r["human_label"]]
+    rows = [r for r in store.all() if r["human_label"] and r["status"] != "retake"]
     n = len(rows)
     match = sum(r["auto_match"] == "yes" for r in rows)
     ok = sum(r["verdict"] == "correct" for r in rows)
@@ -265,6 +271,7 @@ def stats():
     secs = [float(r["human_seconds"]) for r in rows if r["human_seconds"]]
     return jsonify(total=len(store.all()), answered=n,
                    pending=sum(r["status"] == "pending" for r in store.all()),
+                   retake=sum(r["status"] == "retake" for r in store.all()),
                    match_rate=round(match / n, 3) if n else None,
                    correct_rate=round(ok / judged, 3) if judged else None,
                    avg_seconds=round(sum(secs) / len(secs), 1) if secs else None,

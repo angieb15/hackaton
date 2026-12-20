@@ -96,7 +96,7 @@ code{background:var(--brand-soft);padding:1px 6px;border-radius:6px;color:var(--
 .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);cursor:pointer}
 .toggle input{accent-color:var(--brand)}
 
-.decide{display:grid;grid-template-columns:1fr 1fr .55fr;gap:16px;margin-top:18px;align-items:stretch}
+.decide{display:grid;grid-template-columns:1fr 1fr .6fr .6fr;gap:16px;margin-top:18px;align-items:stretch}
 .big{display:flex;align-items:center;justify-content:center;gap:14px;padding:18px;border-radius:var(--radius);border:2px solid;cursor:pointer;background:#fff;transition:.15s;text-align:left}
 .big svg{width:30px;height:30px;stroke-width:2.5}
 .big b{display:block;font-size:20px}
@@ -109,6 +109,11 @@ code{background:var(--brand-soft);padding:1px 6px;border-radius:6px;color:var(--
 .big.unclear svg{width:22px;height:22px}
 .big.unclear b{font-size:16px}
 .big.unclear:hover{background:var(--warn);color:#fff}
+.big.retake{border-color:#5b6ea8;color:#5b6ea8;padding:12px;gap:8px}
+.big.retake svg{width:22px;height:22px}
+.big.retake b{font-size:15px;line-height:1.25}
+.big.retake:hover{background:#5b6ea8;color:#fff}
+.badge.retake{background:#e8ecf7;color:#5b6ea8}
 
 /* ---------- dialog ---------- */
 .overlay{position:fixed;inset:0;background:rgba(14,18,40,.5);backdrop-filter:blur(3px);display:grid;place-items:center;z-index:20;padding:20px}

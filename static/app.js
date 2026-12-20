@@ -159,6 +159,7 @@ document.addEventListener("keydown", (e) => {
 $("#btnYes").onclick = () => { if (requireOperator()) openChoose(); };
 $("#btnNo").onclick = () => { if (requireOperator()) submitHuman("no"); };
 $("#btnUnclear").onclick = () => { if (requireOperator()) submitHuman("unclear"); };
+$("#btnRetake").onclick = () => { if (requireOperator()) submitHuman("retake"); };
 
 function openChoose() {
   choice = { h: null, l: null, special: null };
@@ -201,6 +202,12 @@ async function submitHuman(detected, label = "") {
   current = null;
   queue = queue.filter((q) => q.scan_id !== s.scan_id);
   renderQueue();
+  if (s.status === "retake") {                 // unusable image: no comparison, go to the next scan
+    toast(`${s.sample_id}: marked for photo retake`);
+    show("stateEmpty");
+    refreshQueue();
+    return;
+  }
   showCompare(s);
 }
 
@@ -215,7 +222,7 @@ function showCompare(s) {
   setResult($("#humanResult"), s.human_label, s.human_other_text);
   $("#humanMeta").innerHTML = `
     <dt>Interpreter</dt><dd>${esc(s.operator || "—")}</dd>
-    <dt>Answer</dt><dd>${{ yes: "Positive", no: "Negative", unclear: "Unclear" }[s.human_detected] || "—"}</dd>
+    <dt>Answer</dt><dd>${{ yes: "Positive", no: "Negative", unclear: "Unclear", retake: "Photo retake needed" }[s.human_detected] || "—"}</dd>
     <dt>Time</dt><dd>${esc(s.human_at)}</dd>`;
   $("#humanImg").src = `/images/${s.image_file}`;
 
@@ -234,7 +241,8 @@ function showCompare(s) {
   $("#aiImg").src = s.annotated;
 
   const mb = $("#matchBadge");
-  if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ Full match"; }
+  if (s.status === "retake") { mb.className = "match-badge partial"; mb.textContent = "📷 Photo retake requested — not compared"; }
+  else if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ Full match"; }
   else if (s.ai_label === "review" || s.human_label === "review") { mb.className = "match-badge partial"; mb.textContent = "⚠ One side sent it for review"; }
   else { mb.className = "match-badge no"; mb.textContent = "✗ Mismatch — second reading recommended"; }
 
@@ -304,7 +312,7 @@ async function loadHistory() {
   const [rows, s] = await Promise.all([api("/api/records"), api("/api/stats")]);
   historyRows = rows;
   $("#kpis").innerHTML = [
-    ["Total scans", s.total, `${s.pending} pending`],
+    ["Total scans", s.total, `${s.pending} pending · ${s.retake || 0} retake needed`],
     ["Agreement human ↔ computer", pct(s.match_rate), `of ${s.answered} interpreted · target 90%`],
     ["Computer correct (judged)", pct(s.correct_rate), "as marked by the interpreter"],
     ["Average reading time", s.avg_seconds ? `${s.avg_seconds} s` : "–", "from image shown to answer"],
@@ -315,12 +323,12 @@ function renderHistory() {
   const q = $("#search").value.trim().toLowerCase(), f = $("#filter").value;
   const rows = historyRows.filter((r) =>
     (!q || [r.sample_id, r.scan_id, r.operator].join(" ").toLowerCase().includes(q)) &&
-    (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") || (f === "pending" && r.status === "pending")));
+    (!f || (f === "match" && r.auto_match === "yes") || (f === "mismatch" && r.auto_match === "no") || (f === "pending" && r.status === "pending") || (f === "retake" && r.status === "retake")));
   const vt = { correct: "Correct", incorrect: "Incorrect", unsure: "Unsure" };
   $("#historyBody").innerHTML = rows.map((r) => `
     <tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
       <td>${esc(r.scan_id)}</td><td><b>${esc(r.sample_id)}</b></td><td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
-      <td>${r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>` : '<span class="badge wait">Pending</span>'}</td>
+      <td>${r.status === "retake" ? '<span class="badge retake">Retake needed</span>' : r.human_label ? `<bdi>${esc(labelText(r.human_label))}</bdi>` : '<span class="badge wait">Pending</span>'}</td>
       <td>${r.ai_label ? `<bdi>${esc(labelText(r.ai_label))}</bdi>` : '<span class="muted">Hidden</span>'}</td>
       <td>${r.ai_confidence ? pct(r.ai_confidence) : "—"}</td>
       <td>${r.auto_match ? `<span class="badge ${r.auto_match}">${r.auto_match === "yes" ? "Match" : "Mismatch"}</span>` : "—"}</td>
