@@ -128,19 +128,76 @@ async function openScan(id) {
   else showResult(s);
 }
 
+/* sheet tracker: 3x3 map of the sheet (7 8 9 / 4 5 6 / 1 2 3), status of every sample, hover preview */
+const IF9_ORDER = [7, 8, 9, 4, 5, 6, 1, 2, 3];
+const TILE_TXT = { pending: "Open", answered: "To confirm", retake: "Retake" };
+const tracker = { sheet: null, seen: {}, pct: 0 };
 async function renderStrip(s) {
   const el = $("#strip");
   if (!s.sheet_id) { el.classList.add("hidden"); return; }
   const sh = await api(`/api/sheet/${encodeURIComponent(s.sheet_id)}`);
   if (!current || current.sheet_id !== s.sheet_id) return;
+  if (tracker.sheet !== s.sheet_id) { tracker.sheet = s.sheet_id; tracker.seen = {}; tracker.pct = 0; }
+  const xs = sh.samples, n = xs.length;
+  const read = xs.filter((x) => x.status === "done" || x.status === "retake").length;
+  const nine = n === 9 && sh.layout === "if9";
+  const order = nine ? IF9_ORDER.map((p) => xs.find((x) => x.position === p)).filter(Boolean) : xs;
+  const cols = nine ? 3 : Math.min(n, 5);
+  const nextOpen = xs.find((x) => x.scan_id !== current.scan_id && x.status === "pending");
+  const tile = (x) => {
+    const here = x.scan_id === current.scan_id;
+    const was = tracker.seen[x.scan_id];
+    const pop = was && was !== x.status && (x.status === "done" || x.status === "retake");
+    tracker.seen[x.scan_id] = x.status;
+    const txt = x.status === "done" ? (x.result || "Done") : TILE_TXT[x.status] || x.status;
+    return `<button class="tile st-${esc(x.status)}${here ? " here" : ""}${pop ? " pop" : ""}" data-id="${esc(x.scan_id)}"
+      data-img="${esc(x.image_file || "")}" data-v="${esc(x.scanned_at || "")}" aria-current="${here}"
+      aria-label="Sample ${x.position}: ${esc(txt)}" tabindex="${here ? 0 : -1}">
+      <b>${x.position}</b><span class="dot" aria-hidden="true"></span><small><bdi>${esc(txt)}</bdi></small></button>`;
+  };
+  const pct = n ? Math.round((read / n) * 100) : 0;
+  el.innerHTML = `
+    <div class="tr-head"><span class="tr-title">Sample</span>
+      <span class="tr-count">${read === n ? "✓ Sheet complete" : `<b>${read}</b> / ${n} read`}</span></div>
+    <div class="tr-bar"><i style="width:${tracker.pct}%"></i></div>
+    <div class="tr-grid" style="grid-template-columns:repeat(${cols},1fr)">${order.map(tile).join("")}</div>
+    <div class="tr-foot">
+      <span class="tr-legend"><i class="dot l-pending"></i>Open<i class="dot l-answered"></i>To confirm<i class="dot l-done"></i>Done<i class="dot l-retake"></i>Retake</span>
+      ${nextOpen ? `<button class="link tr-next" data-id="${esc(nextOpen.scan_id)}" title="Next unread sample on this sheet (N)">Next open ›</button>` : ""}
+    </div>
+    <div class="tr-pop hidden" aria-hidden="true"><img alt=""><span></span></div>`;
   el.classList.remove("hidden");
-  el.innerHTML = sh.samples.map((x) => {
-    const [cls, txt] = STATUS[x.status] || ["", x.status];
-    return `<button class="st-${cls}" data-id="${esc(x.scan_id)}" aria-current="${x.scan_id === current.scan_id}"
-      title="Sample ${x.position}: ${txt}"><b>${x.position}</b><i>${txt}</i></button>`;
-  }).join("");
-  $$("#strip button").forEach((b) => b.onclick = () => openScan(b.dataset.id));
+  requestAnimationFrame(() => { const b = el.querySelector(".tr-bar i"); if (b) b.style.width = pct + "%"; });
+  tracker.pct = pct;
+  const tiles = [...el.querySelectorAll(".tile")];
+  const pop = el.querySelector(".tr-pop");
+  tiles.forEach((b, k) => {
+    b.onclick = () => { if (b.dataset.id !== current.scan_id) openScan(b.dataset.id); };
+    b.onmouseenter = b.onfocus = () => {
+      if (!b.dataset.img || b.classList.contains("here")) { pop.classList.add("hidden"); return; }
+      pop.querySelector("img").src = `/images/${b.dataset.img}?v=${encodeURIComponent(b.dataset.v)}`;
+      pop.querySelector("span").textContent = b.getAttribute("aria-label");
+      pop.style.top = (b.offsetTop + b.offsetHeight / 2) + "px";   // beside the map, level with the tile
+      pop.classList.remove("hidden");
+    };
+    b.onmouseleave = b.onblur = () => pop.classList.add("hidden");
+    b.onkeydown = (e) => {             // arrow keys move around the sheet like on paper
+      const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
+      if (d === undefined) return;
+      e.preventDefault(); e.stopPropagation();
+      const t = tiles[k + d];
+      if (t) { b.tabIndex = -1; t.tabIndex = 0; t.focus(); }
+    };
+  });
+  const nx = el.querySelector(".tr-next");
+  if (nx) nx.onclick = () => openScan(nx.dataset.id);
 }
+document.addEventListener("keydown", (e) => {     // N = next open sample on this sheet
+  if (e.key !== "n" && e.key !== "N") return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if ($("#stateRead").classList.contains("hidden") || !$("#chooseDlg").classList.contains("hidden")) return;
+  const nx = $("#strip .tr-next"); if (nx) nx.click();
+});
 
 
 /* ---------------- zoom / pan viewer ---------------- */
