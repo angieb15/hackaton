@@ -1,5 +1,7 @@
 # בניית המודל שלב אחר שלב – רגרסיה לוגיסטית על gels100
 
+> **היסטוריה:** המודל הזה הוחלף במודל שאומן על תמונות IFE_train – ראו [training/ife_photos](../ife_photos/README.md).
+
 מאגר: 100 דפים "SYNTHETIC 9 IF" ‏(1200×930), ‏9 דגימות בכל דף, ‏`answers.csv` עם התשובה לכל דגימה.
 10 תשובות: Negative, IgG/IgA/IgM × κ/λ, Free κ, Free λ, Two clones (כל צירוף = מחלקה אחת).
 

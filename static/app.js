@@ -14,7 +14,7 @@ const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 const STATUS = {
   pending: ["wait", "Open"], answered: ["mid", "To confirm"], done: ["yes", "Done"], retake: ["retake", "Retake"],
 };
-const LOW_CONF = 0.6;      // below this the model's answer is flagged "low confidence" (cross-validation: right ~99% above 0.6, 70-86% below)
+const LOW_CONF = 0.7;      // below this the answer is flagged "low confidence" (cross-validation on the training photos: right 98.7-99.9% above 0.7, 76-96% below)
 
 /* ---------------- helpers ---------------- */
 async function api(url, opts = {}) {

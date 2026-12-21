@@ -162,60 +162,88 @@ def draw_split(img_bgr: np.ndarray, cells, highlight: int | None = None) -> np.n
 
 
 # --------------------------------------------------------------------------- #
-# "9 IF" sheet: fixed print layout (3 x 3 samples, lanes ELP G A M K L),
-# samples numbered from the BOTTOM row up: 7 8 9 / 4 5 6 / 1 2 3
+# "9 IF" sheet PHOTO: 3 x 3 samples (lanes ELP G A M K L), numbered from the BOTTOM
+# row up: 7 8 9 / 4 5 6 / 1 2 3. The photo may be shifted, rotated (~2 deg), lit
+# unevenly; the sheet is found by aligning the photo to a reference sheet (ECC),
+# then each sample is cut between its corner marks (420 x 225 px).
 # --------------------------------------------------------------------------- #
-IF9_SIZE = (1200, 930)                   # (width, height) of the reference sheet
-IF9_COL_X0 = [72, 422, 772]              # left edge of each sample column
-IF9_ROW_Y0 = [195, 428, 662]             # top of the gel area in each row (top row first)
-IF9_W, IF9_H = 350, 180                  # one sample (gel area only)
-IF9_POS = [[7, 8, 9], [4, 5, 6], [1, 2, 3]]
-IF9_LANES_X = [(13, 52), (72, 106), (128, 162), (184, 218), (239, 272), (295, 329)]
+IF9_SIZE = (1800, 1350)                  # (width, height) of the reference photo
+IF9_W, IF9_H = 420, 225                  # one sample (gel area between the corner marks)
+IF9_HEADER = 24                          # = model.HEADER
+IF9_LANES_X = [(18, 63), (86, 131), (154, 198), (223, 265), (289, 334), (357, 402)]
+_IF9 = None
+
+
+def _if9_ref():
+    """Reference sheet: corner marks of the 9 samples + alignment templates (made from the training photos)."""
+    global _IF9
+    if _IF9 is None:
+        import os, sys
+        res = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        z = np.load(os.path.join(res, "models", "if9_align.npz"))
+        canon = z["canon"].astype(np.float32)
+        t = {0.25: z["t25"].astype(np.float32), 0.5: z["t50"].astype(np.float32)}
+        m = {ds: _if9_mask(canon, t[ds].shape, ds) for ds in t}
+        _IF9 = (canon.reshape(9, 4, 2), t, m)
+    return _IF9
 
 
 def looks_like_if9(img_bgr: np.ndarray) -> bool:
-    """Landscape sheet with the proportions of the 9 IF print."""
+    """A landscape 4:3 photo, like the 9 IF sheet photos."""
     h, w = img_bgr.shape[:2]
     return abs((w / h) / (IF9_SIZE[0] / IF9_SIZE[1]) - 1) < 0.06
 
 
-_IF9_TEMPLATE = None
+def _if9_prep(img, ds):
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g = cv2.resize(g, None, fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+    g = cv2.GaussianBlur(g, (0, 0), 1.5)
+    hp = g - cv2.GaussianBlur(g, (0, 0), 32 * ds)       # remove lighting / vignette, keep print and bands
+    return (hp / (hp.std() + 1e-6)).astype(np.float32)
 
 
-def _if9_template():
-    """Mean darkness per row / column of the reference sheets (printed frame, arrows, gels)."""
-    global _IF9_TEMPLATE
-    if _IF9_TEMPLATE is None:
-        import os, sys
-        res = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        t = np.load(os.path.join(res, "models", "if9_template.npz"))
-        _IF9_TEMPLATE = (t["rows"].astype(np.float32), t["cols"].astype(np.float32))
-    return _IF9_TEMPLATE
+def _if9_mask(canon, shape, ds):
+    """Only the printed sheet is matched, not the photo's dark frame (which does not move with the sheet)."""
+    x0, y0 = canon.min(0) - (60, 150)
+    x1, y1 = canon.max(0) + (60, 60)
+    m = np.zeros(shape, np.uint8)
+    m[int(y0 * ds):int(y1 * ds), int(x0 * ds):int(x1 * ds)] = 1
+    return m
 
 
-def _if9_offset(ref: np.ndarray, search: int = 30) -> tuple[int, int]:
-    """Small shift (dx, dy) of a scan against the reference layout, found by matching
-    the darkness profile of the whole sheet (frame lines, arrows, gels)."""
-    g = 255.0 - cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    tr, tc = _if9_template()
-
-    def best(p, t):
-        p, t = p - p.mean(), t - t.mean()
-        n = len(t)
-        sc = []
-        for d in range(-search, search + 1):          # scan shifted by d: p[i + d] ~ t[i]
-            a, b = max(0, -d), min(n, n - d)
-            sc.append(float(np.dot(p[a + d:b + d], t[a:b])) / (b - a))
-        return int(np.argmax(sc)) - search
-    return best(g.mean(0), tc), best(g.mean(1), tr)
-
-
-IF9_HEADER = 24      # = model.HEADER
+def find_if9(photo: np.ndarray):
+    """2x3 matrix: reference sheet -> photo (at reference size), and the match score (0..1)."""
+    _, T, MK = _if9_ref()
+    crit = lambda n: (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, n, 1e-6)
+    g = _if9_prep(photo, 0.25)
+    best = None
+    for dx in (0, -6, 6):
+        for dy in (0, -6, 6):
+            W0 = np.eye(2, 3, dtype=np.float32); W0[0, 2], W0[1, 2] = dx, dy
+            try:
+                cc, Wf = cv2.findTransformECC(T[0.25], g, W0, cv2.MOTION_AFFINE, crit(200), MK[0.25], 5)
+            except cv2.error:
+                continue
+            if best is None or cc > best[0]:
+                best = (cc, Wf)
+            if cc > 0.6:
+                break
+        if best and best[0] > 0.6:
+            break
+    if best is None:
+        raise ValueError("9 IF sheet not found in the photo")
+    Wm = best[1].copy(); Wm[:, 2] *= 2
+    try:
+        cc, Wm = cv2.findTransformECC(T[0.5], _if9_prep(photo, 0.5), Wm, cv2.MOTION_AFFINE, crit(100), MK[0.5], 5)
+    except cv2.error:
+        cc = best[0]
+    M = Wm.copy(); M[:, 2] *= 2
+    return M, float(cc)
 
 
 def with_letters(gel: np.ndarray) -> np.ndarray:
     """The gel area with a white strip on top naming the lanes (the sheet prints
-    them only once, above the top row)."""
+    them only above the top row and below the bottom row)."""
     strip = np.full((IF9_HEADER, gel.shape[1], 3), 255, np.uint8)
     for (a, b), t in zip(IF9_LANES_X, ("ELP", "G", "A", "M", "K", "L")):
         (tw, _), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
@@ -224,22 +252,22 @@ def with_letters(gel: np.ndarray) -> np.ndarray:
 
 
 def split_if9(img_bgr: np.ndarray):
-    """Cut a 9 IF sheet. Returns cells in sample order 1..9; each image is the
-    gel area of one sample at the reference size (350 x 180) with a 24 px strip
-    of lane letters on top (the model skips the strip)."""
+    """Cut a 9 IF sheet photo. Returns cells in sample order 1..9: box on the original
+    photo, quad (4 corners on the original photo), image = gel area 420 x 225 with a
+    24 px strip of lane letters on top (the model skips the strip), and the match score."""
     H, W = img_bgr.shape[:2]
     fx, fy = W / IF9_SIZE[0], H / IF9_SIZE[1]
     ref = cv2.resize(img_bgr, IF9_SIZE, interpolation=cv2.INTER_AREA) if (W, H) != IF9_SIZE else img_bgr
-    dx, dy = _if9_offset(ref)
+    M, score = find_if9(ref)
+    canon = _if9_ref()[0]
+    dst = np.float32([[0, 0], [IF9_W, 0], [IF9_W, IF9_H], [0, IF9_H]])
+    rc = {1: (3, 1), 2: (3, 2), 3: (3, 3), 4: (2, 1), 5: (2, 2), 6: (2, 3), 7: (1, 1), 8: (1, 2), 9: (1, 3)}
     out = []
-    for r, row in enumerate(IF9_POS):
-        for c, pos in enumerate(row):
-            x0, y0 = IF9_COL_X0[c] + dx, IF9_ROW_Y0[r] + dy
-            box = (int(round(x0 * fx)), int(round(y0 * fy)),
-                   int(round((x0 + IF9_W) * fx)), int(round((y0 + IF9_H) * fy)))
-            box = (max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3]))
-            im = ref[max(0, y0):y0 + IF9_H, max(0, x0):x0 + IF9_W]
-            if im.shape[:2] != (IF9_H, IF9_W):
-                im = cv2.resize(img_bgr[box[1]:box[3], box[0]:box[2]], (IF9_W, IF9_H), interpolation=cv2.INTER_AREA)
-            out.append({"position": pos, "row": r + 1, "col": c + 1, "box": box, "image": with_letters(im)})
-    return sorted(out, key=lambda c: c["position"])
+    for pos in range(1, 10):
+        q = cv2.transform(canon[pos - 1][None], M)[0]                     # corners on the reference-size photo
+        gel = cv2.warpPerspective(ref, cv2.getPerspectiveTransform(q, dst), (IF9_W, IF9_H), flags=cv2.INTER_AREA)
+        qo = q * (fx, fy)
+        box = (int(max(0, qo[:, 0].min())), int(max(0, qo[:, 1].min())), int(min(W, qo[:, 0].max())), int(min(H, qo[:, 1].max())))
+        out.append({"position": pos, "row": rc[pos][0], "col": rc[pos][1], "box": box,
+                    "quad": qo.round(1).tolist(), "image": with_letters(gel), "score": score})
+    return out
