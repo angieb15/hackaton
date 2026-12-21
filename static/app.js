@@ -185,7 +185,10 @@ function renderQueue() {
       <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${g.items.length} of ${n} left</small></span>
       <button class="q-view" data-sheet="${esc(g.key)}" title="View the whole sheet" aria-label="View the whole sheet">▦</button></li>`;
   };
-  $("#queueList").innerHTML = groups.map((g) => g.key ? card(g) : g.items.map(item).join("")).join("");
+  // the sheet on screen is the map above; the list holds the other sheets
+  const others = groups.filter((g) => !(g.key && current && g.key === current.sheet_id));
+  $("#queueList").innerHTML = (others.length && current && current.sheet_id ? '<li class="q-label">Next sheets</li>' : "")
+    + others.map((g) => g.key ? card(g) : g.items.map(item).join("")).join("");
   $$("#queueList li[data-id]").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
   $$("#queueList .q-view").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openSheet(b.dataset.sheet); }));
 }
@@ -244,7 +247,7 @@ async function renderStrip(s) {
   };
   const pct = n ? Math.round((read / n) * 100) : 0;
   el.innerHTML = `
-    <div class="tr-head"><span class="tr-title">Sample</span>
+    <div class="tr-head"><span class="tr-title" title="${esc(nice(s.sheet_id))}"><bdi>${esc(nice(s.sheet_id))}</bdi></span>
       <span class="tr-count">${read === n ? "✓ Sheet complete" : `<b>${read}</b> / ${n} read`}</span></div>
     <div class="tr-bar"><i style="width:${tracker.pct}%"></i></div>
     <div class="tr-grid" style="grid-template-columns:repeat(${cols},1fr)">${order.map(tile).join("")}</div>
@@ -264,7 +267,9 @@ async function renderStrip(s) {
       if (!b.dataset.img || b.classList.contains("here")) { pop.classList.add("hidden"); return; }
       pop.querySelector("img").src = `/images/${b.dataset.img}?v=${encodeURIComponent(b.dataset.v)}`;
       pop.querySelector("span").textContent = b.getAttribute("aria-label");
-      pop.style.top = (b.offsetTop + b.offsetHeight / 2) + "px";   // beside the map, level with the tile
+      const r = b.getBoundingClientRect(), m = el.getBoundingClientRect();   // to the right of the map, level with the tile
+      pop.style.left = (m.right + 12) + "px";
+      pop.style.top = (r.top + r.height / 2) + "px";
       pop.classList.remove("hidden");
     };
     b.onmouseleave = b.onblur = () => pop.classList.add("hidden");
