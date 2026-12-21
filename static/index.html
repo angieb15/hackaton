@@ -6,7 +6,32 @@
 <title>Second Look · Interpretation Station</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
+<body class="signed-out">
+<!-- welcome / sign-in: the app opens here; the person who signs in is recorded as the reader -->
+<div class="welcome" id="welcome" role="dialog" aria-modal="true" aria-labelledby="wTitle">
+  <div class="w-glow" aria-hidden="true"></div>
+  <div class="w-card">
+    <div class="w-logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="5" height="22" rx="2"/><rect x="11" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="19" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="18" y="15" width="7" height="3" rx="1.5" class="hot"/><rect x="2" y="15" width="7" height="3" rx="1.5" class="hot"/></svg></div>
+    <h1 id="wTitle">Welcome to <span>Second Look</span></h1>
+    <p class="w-sub">Immunofixation interpretation station</p>
+    <div class="w-tabs" role="tablist">
+      <button type="button" role="tab" class="on" data-w="in" aria-selected="true">Sign in</button>
+      <button type="button" role="tab" data-w="new" aria-selected="false">Create account</button>
+    </div>
+    <form id="wForm" novalidate>
+      <label class="w-field only-new"><span>Full name</span><input id="wName" autocomplete="name" placeholder="e.g. Dana Cohen"></label>
+      <label class="w-field"><span>Username</span><input id="wUser" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="e.g. dana.c"></label>
+      <label class="w-field"><span>Password</span>
+        <span class="w-pass"><input id="wPass" type="password" autocomplete="current-password">
+        <button type="button" class="w-eye" id="wEye" aria-label="Show password" title="Show password">👁</button></span></label>
+      <label class="w-field only-new"><span>Repeat password</span><input id="wPass2" type="password" autocomplete="new-password"></label>
+      <p class="w-err" id="wErr" role="alert"></p>
+      <button class="btn primary w-go" id="wGo" type="submit">Sign in</button>
+    </form>
+    <p class="w-foot">Prototype — not for clinical use</p>
+  </div>
+</div>
+
 <header class="top">
   <div class="brand">
     <div class="logo" aria-hidden="true">
@@ -26,10 +51,11 @@
     <div class="chip" id="chipPending" title="Scans waiting to be interpreted"><span class="dot"></span><b id="statPending">0</b> pending</div>
     <div class="chip" id="chipMatch" title="Agreement between interpreter and computer">Agreement <b id="statMatch">–</b></div>
     <div class="chip subtle" id="chipEngine">Engine: <b id="statEngine">–</b></div>
-    <label class="operator">
-      <span>Reader</span>
-      <input id="operator" placeholder="Name / staff ID" autocomplete="off">
-    </label>
+    <input type="hidden" id="operator"><!-- the signed-in reader -->
+    <div class="user-chip" id="userChip" title="Signed in - every reading is saved under this name">
+      <span class="avatar" id="userAvatar"></span><b id="userName"></b>
+      <button class="link" id="logoutBtn">Sign out</button>
+    </div>
     <button class="btn ghost" id="inboxBtn" title="Open the folder the scanner saves to">
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
       Scans folder

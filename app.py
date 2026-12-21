@@ -17,6 +17,7 @@ How a scan flows
 """
 from __future__ import annotations
 
+import secrets
 import json
 import re
 import os
@@ -29,7 +30,8 @@ import webbrowser
 from urllib.parse import quote
 
 import cv2
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
+from werkzeug.security import check_password_hash, generate_password_hash
 
 import model as gelmodel
 from gel_analyzer import analyze, draw
@@ -65,6 +67,114 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 store = Store(os.path.join(STORAGE, "records.csv"))
 models = ModelManager(DATA, store)      # active model + versions + retraining
 app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
+
+
+# ---------------- sign-in: every reading is recorded under the person who is signed in ----------------
+# Accounts live next to the records (storage/users.json); passwords are kept only as salted hashes.
+# The key that signs the session cookie is made once per station and never leaves it.
+USERS_FILE = os.path.join(STORAGE, "users.json")
+_KEY_FILE = os.path.join(STORAGE, ".session_key")
+if not os.path.exists(_KEY_FILE):
+    with open(_KEY_FILE, "wb") as f:
+        f.write(secrets.token_bytes(32))
+    try:
+        os.chmod(_KEY_FILE, 0o600)
+    except OSError:
+        pass
+with open(_KEY_FILE, "rb") as f:
+    app.secret_key = f.read()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
+_users_lock = threading.Lock()
+_failed = {}                    # username -> (failures, locked until) : slows down password guessing
+
+
+def _load_users():
+    try:
+        with open(USERS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_users(users):
+    tmp = USERS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(users, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, USERS_FILE)
+
+
+def current_user():
+    u = session.get("user")
+    rec = _load_users().get(u) if u else None
+    return {"username": u, "name": rec["name"]} if rec else None
+
+
+_OPEN = {"/api/auth/state", "/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/me"}
+
+
+@app.before_request
+def _need_sign_in():
+    path = request.path
+    guarded = path.startswith(("/api/", "/images/", "/annotated/", "/sheets/"))
+    if guarded and path not in _OPEN and not current_user():
+        return jsonify(error="Please sign in."), 401
+
+
+@app.get("/api/auth/state")
+def auth_state():
+    return jsonify(has_users=bool(_load_users()))
+
+
+@app.get("/api/me")
+def me():
+    return jsonify(user=current_user())
+
+
+@app.post("/api/auth/login")
+def login():
+    d = request.get_json(force=True) or {}
+    username = (d.get("username") or "").strip().lower()
+    n, until = _failed.get(username, (0, 0))
+    if time.time() < until:
+        return jsonify(error=f"Too many attempts. Try again in {int(until - time.time()) + 1} seconds."), 429
+    u = _load_users().get(username)
+    if not u or not check_password_hash(u["hash"], d.get("password") or ""):
+        n += 1
+        _failed[username] = (n, time.time() + 30 if n >= 5 else 0)
+        return jsonify(error="Wrong username or password."), 401
+    _failed.pop(username, None)
+    session.clear()
+    session["user"] = username
+    return jsonify(user=current_user())
+
+
+@app.post("/api/auth/register")
+def register():
+    d = request.get_json(force=True) or {}
+    name = " ".join((d.get("name") or "").split())[:60]
+    username = (d.get("username") or "").strip().lower()
+    password = d.get("password") or ""
+    if not name:
+        return jsonify(error="Enter your full name."), 400
+    if not re.fullmatch(r"[a-z0-9._\-]{3,30}", username):
+        return jsonify(error="Username: 3-30 letters or digits (English), no spaces."), 400
+    if len(password) < 6:
+        return jsonify(error="Password: at least 6 characters."), 400
+    with _users_lock:
+        users = _load_users()
+        if username in users:
+            return jsonify(error="This username is taken."), 409
+        users[username] = {"name": name, "hash": generate_password_hash(password), "created": now()}
+        _save_users(users)
+    session.clear()
+    session["user"] = username
+    return jsonify(user=current_user())
+
+
+@app.post("/api/auth/logout")
+def logout():
+    session.clear()
+    return jsonify(ok=True)
 
 # the page polls /api/queue and /api/stats every few seconds - keep them out of the terminal
 import logging  # noqa: E402
@@ -567,10 +677,11 @@ def _verdict(final, ai):
 
 
 def _need_name(d):
-    name = (d.get("operator") or "").strip()
-    if not name:
-        raise BadAnswer("Enter the reader's name first.")
-    return name
+    """The reader is whoever is signed in - not a name typed on the page."""
+    u = current_user()
+    if not u:
+        raise BadAnswer("Please sign in.")
+    return u["name"]
 
 
 @app.errorhandler(BadAnswer)

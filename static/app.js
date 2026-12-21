@@ -32,12 +32,14 @@ const LOW_CONF = 0.7;      // below this the answer is flagged "low confidence" 
 /* ---------------- helpers ---------------- */
 async function api(url, opts = {}) {
   const r = await fetch(url, opts);
+  if (r.status === 401) { showWelcome(); throw new Error("signed out"); }
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }
 const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 async function send(url, body) {          // POST that returns {ok, data} and shows server messages
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  if (r.status === 401) { showWelcome(); return null; }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) toast(d.error || `Error ${r.status}`);
   return r.ok ? d : null;
@@ -56,14 +58,72 @@ function show(state) {
 const modelText = (l) => !l ? "—" : l === "negative" ? "Negative" : l === "review" ? "Unclear" : `Positive · ${labelText(l)}`;
 
 /* ---------------- operator ---------------- */
-const opInput = $("#operator");
-opInput.value = localStorage.getItem("sl_operator") || "";
-opInput.addEventListener("input", () => { localStorage.setItem("sl_operator", opInput.value.trim()); opInput.classList.remove("need"); updateLock(); });
+const opInput = $("#operator");          // filled from the sign-in; the server records the signed-in reader
 function requireOperator() {
   if (opInput.value.trim()) return true;
-  opInput.classList.add("need"); opInput.focus(); toast("Please enter the reader's name first");
-  return false;
+  showWelcome(); return false;
 }
+
+/* ---------------- welcome / sign-in ---------------- */
+let wMode = "in", started = false;
+function setWMode(m) {
+  wMode = m;
+  $("#welcome").classList.toggle("new", m === "new");
+  $$(".w-tabs button").forEach((b) => { b.classList.toggle("on", b.dataset.w === m); b.setAttribute("aria-selected", b.dataset.w === m); });
+  $("#wGo").textContent = m === "new" ? "Create account" : "Sign in";
+  $("#wPass").autocomplete = m === "new" ? "new-password" : "current-password";
+  $("#wErr").textContent = "";
+  (m === "new" ? $("#wName") : $("#wUser")).focus();
+}
+$$(".w-tabs button").forEach((b) => b.onclick = () => setWMode(b.dataset.w));
+$("#wEye").onclick = () => {
+  const show = $("#wPass").type === "password";
+  ["#wPass", "#wPass2"].forEach((q) => $(q).type = show ? "text" : "password");
+  $("#wEye").setAttribute("aria-pressed", show);
+};
+function wFail(msg) {
+  $("#wErr").textContent = msg;
+  const c = $(".w-card"); c.classList.remove("shake"); void c.offsetWidth; c.classList.add("shake");
+}
+$("#wForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const body = { username: $("#wUser").value.trim(), password: $("#wPass").value };
+  if (!body.username || !body.password) return wFail("Enter your username and password.");
+  if (wMode === "new") {
+    body.name = $("#wName").value.trim();
+    if (!body.name) return wFail("Enter your full name.");
+    if (body.password !== $("#wPass2").value) return wFail("The two passwords are not the same.");
+  }
+  $("#wGo").disabled = true;
+  try {
+    const r = await fetch(wMode === "new" ? "/api/auth/register" : "/api/auth/login",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return wFail(d.error || "Could not sign in.");
+    signedIn(d.user);
+  } finally { $("#wGo").disabled = false; }
+};
+function showWelcome() {
+  if (document.body.classList.contains("signed-out")) return;
+  document.body.classList.add("signed-out");
+  opInput.value = "";
+  $("#wPass").value = $("#wPass2").value = "";
+  setWMode("in");
+}
+function signedIn(u) {
+  opInput.value = u.name;
+  $("#userName").textContent = u.name;
+  $("#userAvatar").textContent = u.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  $("#wPass").value = $("#wPass2").value = "";
+  document.body.classList.remove("signed-out");
+  toast(`Welcome, ${u.name.split(" ")[0]}`);
+  if (!started) { started = true; startApp(); } else { current = null; refreshQueue(); }
+}
+$("#logoutBtn").onclick = async () => {
+  await fetch("/api/auth/logout", { method: "POST" });
+  current = null;
+  showWelcome();
+};
 
 /* ---------------- tabs ---------------- */
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
@@ -75,6 +135,7 @@ $$(".tab").forEach((b) => b.addEventListener("click", () => {
 
 /* ---------------- queue + polling ---------------- */
 async function refreshQueue() {
+  if (document.body.classList.contains("signed-out")) return;
   try {
     const q = await api(`/api/queue?me=${encodeURIComponent(opInput.value.trim())}`);
     const known = new Set(queue.map((x) => x.scan_id));
@@ -423,7 +484,6 @@ function renderForm() {
 }
 
 function missing() {
-  if (!opInput.value.trim() && mode !== "edit") return "Enter the reader's name at the top.";
   if (!A || !A.v) return "Choose Negative, Positive or Unclear.";
   if (A.v === "pos") {
     if ((A.h && !A.l) || (!A.h && A.l)) return "Choose both the heavy and the light chain.";
@@ -932,11 +992,16 @@ $("#resplitBtn").onclick = async () => {
 };
 
 
-/* ---------------- init ---------------- */
+/* ---------------- init: sign in first, then the station ---------------- */
 (async () => {
+  const [me, st] = await Promise.all([fetch("/api/me").then((r) => r.json()), fetch("/api/auth/state").then((r) => r.json())]);
+  if (me.user) return signedIn(me.user);
+  setWMode(st.has_users ? "in" : "new");          // very first start: make the first account
+})();
+async function startApp() {
   LABELS = await api("/api/labels");
   const st = await api("/api/settings");
   if (st.input_mode !== "sheet") post("/api/settings", { input_mode: "sheet" });   // single-gel mode was removed
   await refreshQueue();
   setInterval(refreshQueue, 2500);
-})();
+}
