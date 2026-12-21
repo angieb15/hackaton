@@ -400,8 +400,8 @@ tr:hover td{background:#fafbfe}
 .tile.here small{color:rgba(255,255,255,.8)}
 .tile.here .dot{box-shadow:0 0 0 2px var(--brand),0 0 0 3.5px #fff}
 .tile.here.st-pending .dot{border-color:#fff}
-.tile.pop{animation:pop .5s cubic-bezier(.3,1.6,.5,1)}
-@keyframes pop{0%{transform:scale(.85)}60%{transform:scale(1.08)}100%{transform:scale(1)}}
+.tile.pop{animation:tile-pop .5s cubic-bezier(.3,1.6,.5,1)}
+@keyframes tile-pop{0%{transform:scale(.85)}60%{transform:scale(1.08)}100%{transform:scale(1)}}
 @keyframes here-in{from{transform:scale(.9);opacity:.6}to{transform:scale(1);opacity:1}}
 .tr-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px;font-size:11px;color:var(--muted)}
 .tr-legend{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
@@ -414,6 +414,23 @@ tr:hover td{background:#fafbfe}
 .tr-pop img{width:100%;border-radius:8px;display:block}
 .tr-pop span{font-size:11.5px;color:var(--ink-2);text-align:center}
 @keyframes fade{from{opacity:0}to{opacity:1}}
+.tile .diff{position:absolute;top:4px;left:6px;font-size:11px;font-weight:800;color:var(--bad);line-height:1}
+.tile.here .diff{color:#ffd0cc}
+.l-diff{color:var(--bad);font-weight:800;margin-left:6px;font-style:normal}
+/* sheet summary */
+.sum-dialog{width:min(560px,100%)}
+.sum-dialog h2 .ok{color:var(--ok)}
+.sum-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0}
+.sum-stats div{background:var(--brand-soft);border-radius:12px;padding:10px;text-align:center}
+.sum-stats b{display:block;font-size:24px;line-height:1.1}
+.sum-stats span{font-size:12px;color:var(--ink-2)}
+.sum-stats .pos b{color:var(--brand)} .sum-stats .neg b{color:var(--ok)} .sum-stats .unc b{color:var(--warn)} .sum-stats .ret b{color:#5b6ea8}
+.sum-agree{display:flex;align-items:center;gap:12px;font-size:14px;margin-bottom:14px}
+.sum-agree .tr-bar{flex:1;margin:0;height:8px}
+.sum-agree .tr-bar i{background:var(--ok)}
+.sum-grid{display:grid;gap:6px;margin-bottom:6px}
+.sum-note{font-size:12.5px;color:var(--bad);margin:4px 0 0}
+.sum-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
 @media (prefers-reduced-motion:reduce){.tile,.tr-bar i{transition:none}.tile.pop,.tile.here,.tr-pop{animation:none}}
 .badge.sec{background:var(--warn-soft);color:var(--warn)}
 .queue-list li.mine{opacity:.55}

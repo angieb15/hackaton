@@ -383,6 +383,23 @@
 </div>
 
 <!-- whole sheet: where each sample was cut from -->
+<!-- sheet finished: short summary -->
+<div class="overlay hidden" id="sumDlg" aria-modal="true" role="dialog" aria-labelledby="sumTitle">
+  <div class="dialog sum-dialog">
+    <button class="close" id="sumClose" aria-label="Close">×</button>
+    <h2 id="sumTitle"></h2>
+    <div class="sum-stats" id="sumStats"></div>
+    <div class="sum-agree" id="sumAgree"></div>
+    <div class="sum-grid" id="sumGrid"></div>
+    <p class="sum-note hidden" id="sumNote"></p>
+    <div class="sum-actions">
+      <button class="btn" id="sumSheet">View sheet</button>
+      <button class="btn" id="sumExport">Export report</button>
+      <button class="btn primary" id="sumNext">Continue</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay hidden" id="sheetDlg" aria-modal="true" role="dialog">
   <div class="dialog sheet-dialog">
     <button class="close" id="sheetClose" aria-label="Close">×</button>

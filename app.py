@@ -427,6 +427,9 @@ def sheet_info(sheet_id):
     return jsonify(**meta, samples=[{
         "scan_id": r["scan_id"], "position": int(r["sheet_position"] or 0),
         "status": r["status"], "image_file": r["image_file"], "scanned_at": r["scanned_at"],
+        # only after the person has read the sample (keeps the first reading blind)
+        "agree": r["auto_match"] if r["status"] != "pending" else "",
+        "final_label": r["final_label"] if r["status"] in ("done", "retake") else "",
         "result": r["final_result"] if r["status"] in ("done", "retake") else ""} for r in rows],
         can_resplit=all(r["status"] == "pending" for r in rows))
 

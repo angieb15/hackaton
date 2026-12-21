@@ -152,7 +152,8 @@ async function renderStrip(s) {
     const txt = x.status === "done" ? (x.result || "Done") : TILE_TXT[x.status] || x.status;
     return `<button class="tile st-${esc(x.status)}${here ? " here" : ""}${pop ? " pop" : ""}" data-id="${esc(x.scan_id)}"
       data-img="${esc(x.image_file || "")}" data-v="${esc(x.scanned_at || "")}" aria-current="${here}"
-      aria-label="Sample ${x.position}: ${esc(txt)}" tabindex="${here ? 0 : -1}">
+      aria-label="Sample ${x.position}: ${esc(txt)}${x.agree === "no" ? " · differs from the computer" : ""}" tabindex="${here ? 0 : -1}">
+      ${x.agree === "no" ? '<span class="diff" title="You and the computer disagreed">≠</span>' : ""}
       <b>${x.position}</b><span class="dot" aria-hidden="true"></span><small><bdi>${esc(txt)}</bdi></small></button>`;
   };
   const pct = n ? Math.round((read / n) * 100) : 0;
@@ -162,7 +163,7 @@ async function renderStrip(s) {
     <div class="tr-bar"><i style="width:${tracker.pct}%"></i></div>
     <div class="tr-grid" style="grid-template-columns:repeat(${cols},1fr)">${order.map(tile).join("")}</div>
     <div class="tr-foot">
-      <span class="tr-legend"><i class="dot l-pending"></i>Open<i class="dot l-answered"></i>To confirm<i class="dot l-done"></i>Done<i class="dot l-retake"></i>Retake</span>
+      <span class="tr-legend"><i class="dot l-pending"></i>Open<i class="dot l-answered"></i>To confirm<i class="dot l-done"></i>Done<i class="dot l-retake"></i>Retake${xs.some((x) => x.agree === "no") ? '<i class="l-diff">≠</i>Differs' : ""}</span>
       ${nextOpen ? `<button class="link tr-next" data-id="${esc(nextOpen.scan_id)}" title="Next unread sample on this sheet (N)">Next open ›</button>` : ""}
     </div>
     <div class="tr-pop hidden" aria-hidden="true"><img alt=""><span></span></div>`;
@@ -438,7 +439,7 @@ async function submitReading() {
   if (mode !== "edit") trail.push(s.scan_id);
   queue = queue.filter((q) => q.scan_id !== s.scan_id);
   renderQueue();
-  if (s.status === "retake") { toast(`${s.sample_id}: marked for photo retake`); return goNext(); }
+  if (s.status === "retake") { toast(`${s.sample_id}: marked for photo retake`); return goNext(true); }
   current = s;
   showResult(s);
   renderStrip(s);
@@ -549,7 +550,7 @@ $("#saveVerdict").onclick = async () => {
   if (!s) return;
   toast(was === "done" ? "Changes saved ✓" : "Saved ✓");
   if (!trail.includes(s.scan_id)) trail.push(s.scan_id);
-  goNext();
+  goNext(was !== "done");
 };
 $("#editBtn").onclick = () => {
   const s = current;
@@ -566,11 +567,57 @@ $("#reopenBtn").onclick = async () => {
   openScan(d.scan_id);
 };
 $("#nextBtn").onclick = () => goNext();
-function goNext() {
+// after saving: next unread sample on the SAME sheet (1, 2, 3 …); when the sheet is finished, its summary
+async function goNext(saved = false) {
+  const prev = current;
   current = null;
   setReveal(null);
+  if (prev && prev.sheet_id) {
+    const sh = await api(`/api/sheet/${encodeURIComponent(prev.sheet_id)}`).catch(() => null);
+    if (sh) {
+      const next = [...sh.samples].sort((a, b) => a.position - b.position).find((x) => x.status === "pending");
+      if (next) { await openScan(next.scan_id); return refreshQueue(); }
+      if (saved && sh.samples.every((x) => x.status === "done" || x.status === "retake")) showSummary(prev.sheet_id, sh);
+    }
+  }
   refreshQueue();
 }
+
+const kindOf = (l) => l === "negative" ? "neg" : l === "retake" ? "ret" : l === "review" ? "unc" : "pos";
+function showSummary(id, sh) {
+  const xs = sh.samples, n = xs.length;
+  const c = { pos: 0, neg: 0, unc: 0, ret: 0 };
+  xs.forEach((x) => c[kindOf(x.final_label)]++);
+  const judged = xs.filter((x) => x.agree === "yes" || x.agree === "no");
+  const agree = judged.filter((x) => x.agree === "yes").length;
+  const diff = xs.filter((x) => x.agree === "no");
+  $("#sumTitle").innerHTML = `<span class="ok">✓</span> Sheet ${esc(id)} complete`;
+  $("#sumStats").innerHTML = [["pos", "Positive"], ["neg", "Negative"], ["unc", "Unclear"], ["ret", "Retake"]]
+    .map(([k, t]) => `<div class="${k}"><b>${c[k]}</b><span>${t}</span></div>`).join("");
+  const p = judged.length ? Math.round((agree / judged.length) * 100) : 0;
+  $("#sumAgree").innerHTML = judged.length
+    ? `<span>Computer agreed on <b>${agree} of ${judged.length}</b></span><div class="tr-bar"><i style="width:0"></i></div><b>${p}%</b>`
+    : `<span class="muted">No samples were compared.</span>`;
+  const nine = n === 9 && sh.layout === "if9";
+  const order = nine ? IF9_ORDER.map((q) => xs.find((x) => x.position === q)).filter(Boolean) : xs;
+  $("#sumGrid").style.gridTemplateColumns = `repeat(${nine ? 3 : Math.min(n, 5)},1fr)`;
+  $("#sumGrid").innerHTML = order.map((x) => `<button class="tile st-${esc(x.status)}" data-id="${esc(x.scan_id)}"
+      aria-label="Sample ${x.position}: ${esc(x.result)}">${x.agree === "no" ? '<span class="diff">≠</span>' : ""}
+      <b>${x.position}</b><small><bdi>${esc(x.result || "—")}</bdi></small></button>`).join("");
+  $$("#sumGrid .tile").forEach((b) => b.onclick = () => { closeSummary(); openScan(b.dataset.id); });
+  $("#sumNote").classList.toggle("hidden", !diff.length);
+  $("#sumNote").textContent = diff.length
+    ? `≠ ${diff.length === 1 ? "Sample" : "Samples"} ${diff.map((x) => x.position).join(", ")}: you and the computer disagreed. Click a sample to look again.` : "";
+  $("#sumSheet").onclick = () => { closeSummary(); openSheet(id); };
+  $("#sumDlg").classList.remove("hidden");
+  requestAnimationFrame(() => requestAnimationFrame(() => { const b = $("#sumAgree .tr-bar i"); if (b) b.style.width = p + "%"; }));
+  $("#sumNext").focus();
+}
+function closeSummary() { $("#sumDlg").classList.add("hidden"); }
+$("#sumClose").onclick = $("#sumNext").onclick = closeSummary;
+$("#sumExport").onclick = () => $("#exportBtn").click();
+$("#sumDlg").addEventListener("click", (e) => { if (e.target.id === "sumDlg") closeSummary(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSummary(); });
 
 /* ---------------- going back ---------------- */
 function prevOf(id) {
