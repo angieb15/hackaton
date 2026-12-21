@@ -33,7 +33,7 @@ from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import model as gelmodel
 from gel_analyzer import analyze, draw
-from sheet import LAYOUTS, draw_split, split_sheet
+from sheet import LAYOUTS, draw_split, looks_like_if9, split_if9, split_sheet
 from retrain import ModelManager
 from store import LABEL_TEXT, Store, now
 
@@ -83,7 +83,7 @@ logging.getLogger("werkzeug").addFilter(_QuietPolling())
 # settings: what arrives from the scanner - a sheet of 9 samples or a single gel
 # --------------------------------------------------------------------------- #
 SETTINGS_FILE = os.path.join(DATA, "settings.json")
-DEFAULT_SETTINGS = {"input_mode": "sheet", "layout": "3x3"}
+DEFAULT_SETTINGS = {"input_mode": "sheet", "layout": "if9"}
 
 
 def load_settings():
@@ -94,7 +94,7 @@ def load_settings():
     except (OSError, ValueError):
         pass
     if s["layout"] not in LAYOUTS:
-        s["layout"] = "3x3"
+        s["layout"] = "if9"
     return s
 
 
@@ -177,7 +177,7 @@ def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
     if gm is not None:          # the trained model decides; the rules are only a fallback
         ml, mconf, top3 = gm.predict(img)
         ai_label, conf, src, ver = ml, mconf, "model", models.active
-        category = "negative" if ml == "negative" else "monoclonal"
+        category = {"negative": "negative", "review": "review", "biclonal": "biclonal"}.get(ml, "monoclonal")
         reasons = gelmodel.explain(img, ml, top3)
         band = gelmodel.band_mark(img, ml)
         annotated_img = gelmodel.draw(img, ml)
@@ -226,7 +226,7 @@ def next_sheet_id(filename: str = ""):
 
 def _split_and_ingest(sheet_id, img, layout, name):
     rows, cols = LAYOUTS[layout]
-    cells = split_sheet(img, rows, cols)
+    cells = split_if9(img) if layout == "if9" else split_sheet(img, rows, cols)
     with open(os.path.join(SHEETS, sheet_id + ".json"), "w", encoding="utf-8") as f:
         json.dump({"sheet_id": sheet_id, "layout": layout, "file": name,
                    "boxes": [c["box"] for c in cells], "at": now()}, f)
@@ -241,6 +241,9 @@ def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "") -> li
     if img is None:
         raise ValueError("cannot read image")
     layout = layout or load_settings()["layout"]
+    # a 9 IF sheet is cut by its print layout; anything else by finding the gaps
+    if layout in ("if9", "3x3"):
+        layout = "if9" if looks_like_if9(img) else "3x3"
     sheet_id = sheet_id or next_sheet_id(path)
     shutil.copy2(path, os.path.join(ORIG, sheet_id + os.path.splitext(path)[1].lower()))
     cv2.imwrite(os.path.join(SHEETS, sheet_id + ".png"), img)

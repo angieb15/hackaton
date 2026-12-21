@@ -1,0 +1,102 @@
+{
+ "without Inconclusive": {
+  "sensitivity": 1.0,
+  "specificity": 0.9833333333333333,
+  "false_alarm": 0.016666666666666666,
+  "missed": 0,
+  "ppv": 0.9917355371900827,
+  "npv": 1.0,
+  "accuracy": 0.9833333333333333,
+  "balanced_accuracy": 0.9872972972972972,
+  "macro_f1": 0.9830009756830977,
+  "coverage": 1.0,
+  "acc_answered": 0.9833333333333333,
+  "roc_auc": 1.0,
+  "rec": {
+   "Negative": 0.9833333333333333,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 1.0,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 1.0,
+   "Free \u03bb": 1.0,
+   "Two clones": 0.9166666666666666
+  },
+  "prec": {
+   "Negative": 1.0,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 0.9375,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 0.8888888888888888,
+   "Free \u03bb": 1.0,
+   "Two clones": 1.0
+  },
+  "f1": {
+   "Negative": 0.9915966386554621,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 0.967741935483871,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 0.9411764705882353,
+   "Free \u03bb": 1.0,
+   "Two clones": 0.9565217391304348
+  }
+ },
+ "with Inconclusive": {
+  "sensitivity": 1.0,
+  "specificity": 0.9833333333333333,
+  "false_alarm": 0.016666666666666666,
+  "missed": 0,
+  "ppv": 0.9916666666666667,
+  "npv": 1.0,
+  "accuracy": 0.9777777777777777,
+  "balanced_accuracy": 0.978963963963964,
+  "macro_f1": 0.978257892679145,
+  "coverage": 0.9944444444444445,
+  "acc_answered": 0.9832402234636871,
+  "roc_auc": 1.0,
+  "rec": {
+   "Negative": 0.9833333333333333,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 1.0,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 1.0,
+   "Free \u03bb": 1.0,
+   "Two clones": 0.8333333333333334
+  },
+  "prec": {
+   "Negative": 1.0,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 0.9375,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 0.8888888888888888,
+   "Free \u03bb": 1.0,
+   "Two clones": 1.0
+  },
+  "f1": {
+   "Negative": 0.9915966386554621,
+   "IgG-\u03ba": 0.972972972972973,
+   "IgG-\u03bb": 1.0,
+   "IgA-\u03ba": 0.967741935483871,
+   "IgA-\u03bb": 1.0,
+   "IgM-\u03ba": 1.0,
+   "IgM-\u03bb": 1.0,
+   "Free \u03ba": 0.9411764705882353,
+   "Free \u03bb": 1.0,
+   "Two clones": 0.9090909090909091
+  }
+ }
+}

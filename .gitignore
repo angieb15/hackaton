@@ -20,3 +20,7 @@ dist/
 *.spec
 assets/icon.icns
 assets/icon.iconset/
+
+# training work folders (sheet images, measured numbers)
+training/if9/data/
+training/if9/out/

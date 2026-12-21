@@ -426,8 +426,11 @@ function showResult(s) {
     $("#modelRes").textContent = modelText(s.ai_label);
     $("#confFill").style.width = "0";
     requestAnimationFrame(() => setTimeout(() => $("#confFill").style.width = Math.round(conf * 100) + "%", 30));
-    const second = Object.entries(s.ai_top3 || {}).find(([k]) => k !== s.ai_label);
-    $("#modelConf").innerHTML = conf < LOW_CONF
+    const top = Object.entries(s.ai_top3 || {}).sort((a, b) => b[1] - a[1]);   // JSON keys arrive sorted by name
+    const second = top.find(([k]) => k !== s.ai_label);
+    $("#modelConf").innerHTML = s.ai_label === "review"
+      ? `<span class="low">Not sure enough to answer.</span> Most likely: ${top.slice(0, 2).map(([k, v]) => `${esc(labelText(k))} (${pct(v)})`).join(", ")}`
+      : conf < LOW_CONF
       ? `<span class="low">Low confidence, ${pct(conf)}.</span>${second ? ` Second option: ${esc(labelText(second[0]))} (${pct(second[1])})` : ""}`
       : `Confidence ${pct(conf)}`;
   }
@@ -452,7 +455,7 @@ function showResult(s) {
   // model details
   hide("#whyModel", !hasModel);
   if (hasModel) {
-    const top = Object.entries(s.ai_top3 || {}).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
+    const top = Object.entries(s.ai_top3 || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
     $("#aiMeta").innerHTML = `
       <dt>Engine</dt><dd>${s.ai_source === "model" ? `model ${esc(s.ai_model_version || "")}` : "interpretation rules"}</dd>
       ${top ? `<dt>Top options</dt><dd>${top}</dd>` : ""}
@@ -756,8 +759,13 @@ async function openSheet(id, highlight) {
   $("#sheetTitle").textContent = id;
   $("#sheetImg").src = `/sheets/${encodeURIComponent(id)}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
   const st = STATUS;
-  $("#sheetGrid").style.gridTemplateColumns = `repeat(${Math.min(+sh.layout.split("x")[1], 5)}, 1fr)`;
-  $("#sheetGrid").innerHTML = sh.samples.map((x) => {
+  const cols = sh.layout === "if9" ? 3 : Math.min(+sh.layout.split("x")[1] || 3, 5);
+  $("#sheetGrid").style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+  // a 9 IF sheet is numbered from the bottom row up: show the cells where they are on the sheet
+  const IF9 = [7, 8, 9, 4, 5, 6, 1, 2, 3];
+  const cells = sh.layout === "if9"
+    ? [...sh.samples].sort((a, b) => IF9.indexOf(+a.position) - IF9.indexOf(+b.position)) : sh.samples;
+  $("#sheetGrid").innerHTML = cells.map((x) => {
     const [cls, txt] = st[x.status] || ["", x.status];
     return `<button class="cell ${x.position === highlight ? "here" : ""}" data-id="${esc(x.scan_id)}">
       <b>${x.position}</b><span class="badge ${cls}">${txt}</span>

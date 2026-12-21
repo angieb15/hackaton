@@ -32,7 +32,9 @@ from collections import Counter
 import cv2
 import joblib
 import numpy as np
-from model import DEFAULT_MODEL, FEATURE_VERSION, GelModel, extract_features, fit, make_classifier
+from model import DEFAULT_MODEL, FEATURE_VERSION, HEADER, TILE_H, TILE_W, GelModel, extract_features, fit, make_classifier
+
+SAMPLE_SHAPE = (TILE_H + HEADER, TILE_W)     # a sample cut by sheet.split_if9 (with the letter strip)
 
 TRAINABLE = {"negative", "G-K", "G-L", "A-K", "A-L", "M-K", "M-L", "free-K", "free-L"}
 GOLD_EVERY = 5               # 1 in 5 verified gels -> gold test set (20%)
@@ -73,7 +75,7 @@ def evaluate(gm: GelModel | None, X, y) -> dict | None:
         "n": int(len(y)),
         "accuracy": round(float((pred == y).mean()), 4),
         "missed_positive": int((pos & (pred == "negative")).sum()),   # most dangerous error
-        "false_positive": int((~pos & (pred != "negative")).sum()),
+        "false_positive": int((~pos & ~np.isin(pred, ["negative", "review"])).sum()),
         "per_class": per_class,
         "errors": Counter(f"{e['true']}→{e['pred']}" for e in errors).most_common(8),
     }
@@ -126,7 +128,11 @@ class ModelManager:
     def _load(self, v):
         info = self._version(v)
         path = DEFAULT_MODEL if (not info or not info["file"]) else os.path.join(self.dir, info["file"])
-        return GelModel.load(path)
+        gm = GelModel.load(path)
+        if gm is None and path != DEFAULT_MODEL:          # a version made for older features
+            print(f"[model] version {v} does not fit this program - using the model shipped with the app")
+            gm = GelModel.load(DEFAULT_MODEL)
+        return gm
 
     @property
     def active(self):
@@ -142,7 +148,7 @@ class ModelManager:
             sid = r["scan_id"]
             if sid not in cache:
                 img = cv2.imread(os.path.join(self.images_dir, r["image_file"]))
-                if img is None:
+                if img is None or img.shape[:2] != SAMPLE_SHAPE:   # only samples cut from 9 IF sheets
                     continue
                 cache[sid] = extract_features(img)
             X.append(cache[sid])

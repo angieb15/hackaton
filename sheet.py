@@ -17,7 +17,7 @@ from scipy.ndimage import uniform_filter1d
 
 from gel_analyzer import stain_map
 
-LAYOUTS = {"3x3": (3, 3), "1x9": (1, 9), "9x1": (9, 1), "2x5": (2, 5), "1x1": (1, 1)}
+LAYOUTS = {"if9": (3, 3), "3x3": (3, 3), "1x9": (1, 9), "9x1": (9, 1), "2x5": (2, 5), "1x1": (1, 1)}
 
 
 def _content_range(profile: np.ndarray, thr: float) -> tuple[int, int]:
@@ -159,3 +159,87 @@ def draw_split(img_bgr: np.ndarray, cells, highlight: int | None = None) -> np.n
         cv2.putText(out, str(c["position"]), (x0 + 8, y0 + int(34 * s)), cv2.FONT_HERSHEY_SIMPLEX,
                     s, col, max(2, int(2 * s)), cv2.LINE_AA)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# "9 IF" sheet: fixed print layout (3 x 3 samples, lanes ELP G A M K L),
+# samples numbered from the BOTTOM row up: 7 8 9 / 4 5 6 / 1 2 3
+# --------------------------------------------------------------------------- #
+IF9_SIZE = (1200, 930)                   # (width, height) of the reference sheet
+IF9_COL_X0 = [72, 422, 772]              # left edge of each sample column
+IF9_ROW_Y0 = [195, 428, 662]             # top of the gel area in each row (top row first)
+IF9_W, IF9_H = 350, 180                  # one sample (gel area only)
+IF9_POS = [[7, 8, 9], [4, 5, 6], [1, 2, 3]]
+IF9_LANES_X = [(13, 52), (72, 106), (128, 162), (184, 218), (239, 272), (295, 329)]
+
+
+def looks_like_if9(img_bgr: np.ndarray) -> bool:
+    """Landscape sheet with the proportions of the 9 IF print."""
+    h, w = img_bgr.shape[:2]
+    return abs((w / h) / (IF9_SIZE[0] / IF9_SIZE[1]) - 1) < 0.06
+
+
+_IF9_TEMPLATE = None
+
+
+def _if9_template():
+    """Mean darkness per row / column of the reference sheets (printed frame, arrows, gels)."""
+    global _IF9_TEMPLATE
+    if _IF9_TEMPLATE is None:
+        import os, sys
+        res = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        t = np.load(os.path.join(res, "models", "if9_template.npz"))
+        _IF9_TEMPLATE = (t["rows"].astype(np.float32), t["cols"].astype(np.float32))
+    return _IF9_TEMPLATE
+
+
+def _if9_offset(ref: np.ndarray, search: int = 30) -> tuple[int, int]:
+    """Small shift (dx, dy) of a scan against the reference layout, found by matching
+    the darkness profile of the whole sheet (frame lines, arrows, gels)."""
+    g = 255.0 - cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    tr, tc = _if9_template()
+
+    def best(p, t):
+        p, t = p - p.mean(), t - t.mean()
+        n = len(t)
+        sc = []
+        for d in range(-search, search + 1):          # scan shifted by d: p[i + d] ~ t[i]
+            a, b = max(0, -d), min(n, n - d)
+            sc.append(float(np.dot(p[a + d:b + d], t[a:b])) / (b - a))
+        return int(np.argmax(sc)) - search
+    return best(g.mean(0), tc), best(g.mean(1), tr)
+
+
+IF9_HEADER = 24      # = model.HEADER
+
+
+def with_letters(gel: np.ndarray) -> np.ndarray:
+    """The gel area with a white strip on top naming the lanes (the sheet prints
+    them only once, above the top row)."""
+    strip = np.full((IF9_HEADER, gel.shape[1], 3), 255, np.uint8)
+    for (a, b), t in zip(IF9_LANES_X, ("ELP", "G", "A", "M", "K", "L")):
+        (tw, _), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        cv2.putText(strip, t, ((a + b - tw) // 2, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (70, 70, 70), 1, cv2.LINE_AA)
+    return np.vstack([strip, gel])
+
+
+def split_if9(img_bgr: np.ndarray):
+    """Cut a 9 IF sheet. Returns cells in sample order 1..9; each image is the
+    gel area of one sample at the reference size (350 x 180) with a 24 px strip
+    of lane letters on top (the model skips the strip)."""
+    H, W = img_bgr.shape[:2]
+    fx, fy = W / IF9_SIZE[0], H / IF9_SIZE[1]
+    ref = cv2.resize(img_bgr, IF9_SIZE, interpolation=cv2.INTER_AREA) if (W, H) != IF9_SIZE else img_bgr
+    dx, dy = _if9_offset(ref)
+    out = []
+    for r, row in enumerate(IF9_POS):
+        for c, pos in enumerate(row):
+            x0, y0 = IF9_COL_X0[c] + dx, IF9_ROW_Y0[r] + dy
+            box = (int(round(x0 * fx)), int(round(y0 * fy)),
+                   int(round((x0 + IF9_W) * fx)), int(round((y0 + IF9_H) * fy)))
+            box = (max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3]))
+            im = ref[max(0, y0):y0 + IF9_H, max(0, x0):x0 + IF9_W]
+            if im.shape[:2] != (IF9_H, IF9_W):
+                im = cv2.resize(img_bgr[box[1]:box[3], box[0]:box[2]], (IF9_W, IF9_H), interpolation=cv2.INTER_AREA)
+            out.append({"position": pos, "row": r + 1, "col": c + 1, "box": box, "image": with_letters(im)})
+    return sorted(out, key=lambda c: c["position"])

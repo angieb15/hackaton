@@ -1,0 +1,7 @@
+{
+ "C": 0.01,
+ "class_weight": "balanced",
+ "t_healthy_plain": 0.5,
+ "t_healthy": 0.5,
+ "t_type": 0.4
+}
