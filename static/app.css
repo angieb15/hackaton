@@ -279,6 +279,16 @@ tr:hover td{background:#fafbfe}
 /* ---------- sheets of 9 samples ---------- */
 .mode-sel{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:10px;padding:8px 10px;font:inherit;font-weight:600;cursor:pointer}
 .mode-sel option{color:var(--ink)}
+.queue-list .q-card{display:flex;align-items:center;gap:11px;padding:9px 10px}
+.q-mini{display:grid;gap:2px;width:30px;flex:none}
+.q-mini i{aspect-ratio:1;border-radius:2px;background:var(--ok);opacity:.85}
+.q-mini i.open{background:transparent;box-shadow:inset 0 0 0 1.5px var(--line-2);opacity:1}
+.q-mini i.now{background:var(--brand);opacity:1}
+.q-info{display:grid;min-width:0;flex:1}
+.q-info b{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q-info small{font-size:12px;color:var(--muted)}
+.q-view{border:0;background:none;color:var(--muted);font-size:17px;cursor:pointer;padding:2px 4px;border-radius:6px}
+.q-view:hover{color:var(--brand);background:var(--panel)}
 .queue-list .q-group{border:0;padding:0;cursor:default}
 .queue-list .q-group ol{list-style:none;margin:6px 0 4px;padding:0 0 0 10px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .q-sheet{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:var(--brand);background:var(--brand-soft);border-radius:9px;padding:7px 10px;cursor:pointer}

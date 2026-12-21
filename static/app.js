@@ -98,11 +98,22 @@ function renderQueue() {
       <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)} ${tag(s)}</div>
       <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
     </li>`;
-  $("#queueList").innerHTML = groups.map((g) => g.key
-    ? `<li class="q-group"><div class="q-sheet" data-sheet="${esc(g.key)}" title="View the whole sheet">▦ ${esc(g.key)}<span>${g.items.length} left</span></div><ol>${g.items.map(item).join("")}</ol></li>`
-    : g.items.map(item).join("")).join("");
+  // a sheet = one card (the map in the header shows its samples); single gels stay one per line
+  const card = (g) => {
+    const open = new Set(g.items.map((s) => +s.sheet_position));
+    const here = current && current.sheet_id === g.key;
+    const n = Math.max(9, ...open);
+    const order = n === 9 ? [7, 8, 9, 4, 5, 6, 1, 2, 3] : Array.from({ length: n }, (_, i) => i + 1);
+    const first = [...g.items].sort((a, b) => a.sheet_position - b.sheet_position)[0];
+    const mini = order.map((p) => `<i class="${here && +current.sheet_position === p ? "now" : open.has(p) ? "open" : "read"}"></i>`).join("");
+    return `<li class="q-card${here ? " active" : ""}" data-id="${esc(here ? current.scan_id : first.scan_id)}" title="Open this sheet">
+      <span class="q-mini" style="grid-template-columns:repeat(${n === 9 ? 3 : Math.min(n, 5)},1fr)">${mini}</span>
+      <span class="q-info"><b><bdi>${esc(g.key)}</bdi></b><small>${g.items.length} of ${n} left</small></span>
+      <button class="q-view" data-sheet="${esc(g.key)}" title="View the whole sheet" aria-label="View the whole sheet">▦</button></li>`;
+  };
+  $("#queueList").innerHTML = groups.map((g) => g.key ? card(g) : g.items.map(item).join("")).join("");
   $$("#queueList li[data-id]").forEach((li) => li.addEventListener("click", () => openScan(li.dataset.id)));
-  $$("#queueList .q-sheet").forEach((h) => h.addEventListener("click", () => openSheet(h.dataset.sheet)));
+  $$("#queueList .q-view").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openSheet(b.dataset.sheet); }));
 }
 async function refreshStats() {
   const s = await api("/api/stats");
