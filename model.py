@@ -271,9 +271,17 @@ def band_mark(img_bgr: np.ndarray, label: str) -> Optional[dict]:
         return None
     _, th = lane_profiles(img_bgr)
     head = HEADER if _has_header(img_bgr) else 0
-    if label == "biclonal":
-        pairs, _ = _pairs(th)
-        return _box(pairs[0][2], ["G", "L"], head) if pairs else None
+    if label == "biclonal":                       # every height with a heavy+light pair
+        rows = []
+        for p in _pairs(th)[0]:
+            if all(abs(p[2] - r) > NEAR for r in rows):
+                rows.append(p[2])
+        if not rows:
+            return None
+        b = _box(rows[0], ["G", "L"], head)
+        if len(rows) > 1:
+            b["more"] = [_box(r, ["G", "L"], head) for r in rows[1:]]
+        return b
     heavy, light = label.split("-")
     lanes = [n for n in (heavy, light) if n in LANES]
     sig = sum(th[NAMES.index(n)] for n in lanes)
@@ -322,16 +330,8 @@ def draw(img_bgr: np.ndarray, label: str) -> np.ndarray:
     head = HEADER if _has_header(img_bgr) else 0
     for n, (x0, x1) in LANES.items():
         cv2.rectangle(out, (int(x0 * sx), head), (int(x1 * sx), h - 1), (170, 170, 170), 1)
-    boxes = []
-    if label == "biclonal":
-        _, th = lane_profiles(img_bgr)
-        rows = []
-        for p in _pairs(th)[0]:                      # one box per distinct height
-            if all(abs(p[2] - r) > NEAR for r in rows):
-                rows.append(p[2]); boxes.append(_box(p[2], ["G", "L"], head))
-    else:
-        b = band_mark(img_bgr, label)
-        boxes = [b] if b else []
+    b = band_mark(img_bgr, label)
+    boxes = [b] + b.get("more", []) if b else []
     for b in boxes:
         cv2.rectangle(out, (int(b["x0"] * w), int(b["y0"] * h)), (int(b["x1"] * w), int(b["y1"] * h)), (107, 0, 211), 2)
     return out

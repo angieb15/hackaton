@@ -14,7 +14,7 @@ const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 const STATUS = {
   pending: ["wait", "Open"], answered: ["mid", "To confirm"], done: ["yes", "Done"], retake: ["retake", "Retake"],
 };
-const LOW_CONF = 0.9;      // below this the model's answer is flagged "low confidence"
+const LOW_CONF = 0.6;      // below this the model's answer is flagged "low confidence" (cross-validation: right ~99% above 0.6, 70-86% below)
 
 /* ---------------- helpers ---------------- */
 async function api(url, opts = {}) {
@@ -113,6 +113,7 @@ async function refreshStats() {
 async function openScan(id) {
   const s = await api(`/api/scan/${id}`);
   current = s;
+  setReveal(null);                                  // no band marks from the previous scan
   $("#sheetLine").textContent = sheetLine(s);
   $("#sheetBtn").classList.toggle("hidden", !s.sheet_id);
   setPrev($("#prevBtn"), s.scan_id);
@@ -212,11 +213,20 @@ document.addEventListener("keydown", (e) => {
 function setReveal(s) {
   const b = s && s.ai_band;
   const band = $("#band");
+  document.querySelectorAll(".band.extra").forEach((e) => e.remove());   // marks of a previous scan
   $("#bandToggle").parentElement.classList.toggle("hidden", !b);
+  const place = (el, x) => {
+    el.style.left = x.x0 * 100 + "%"; el.style.width = (x.x1 - x.x0) * 100 + "%";
+    el.style.top = x.y0 * 100 + "%"; el.style.height = (x.y1 - x.y0) * 100 + "%";
+  };
   if (b && $("#bandToggle").checked && !$("#annotToggle").checked) {
-    band.style.left = b.x0 * 100 + "%"; band.style.width = (b.x1 - b.x0) * 100 + "%";
-    band.style.top = b.y0 * 100 + "%"; band.style.height = (b.y1 - b.y0) * 100 + "%";
+    place(band, b);
     band.classList.toggle("hidden", false);
+    (b.more || []).forEach((x) => {          // "More than one antibody": one mark per band height
+      const el = band.cloneNode(false);
+      el.removeAttribute("id"); el.classList.add("extra");
+      place(el, x); band.parentElement.appendChild(el);
+    });
   } else band.classList.toggle("hidden", true);
 }
 $("#bandToggle").onchange = () => setReveal(current);
