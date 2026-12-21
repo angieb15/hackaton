@@ -203,13 +203,23 @@ def clean_name(filename: str) -> str:
     return stem[:60]
 
 
+# file names that say nothing to a person: random codes, camera / phone / scanner defaults
+_MEANINGLESS = re.compile(
+    r"^([0-9a-f]{8,}|[0-9a-f]{8}([_\-]?[0-9a-f]{4}){3}[_\-]?[0-9a-f]{12}|[\d_\-]+"
+    r"|(img|image|dsc|dscn|dcim|pxl|mvimg|photo|picture|pic|scan|scanned|screenshot|screen_shot|whatsapp_image|file|upload|blob)"
+    r"([_\-]?[\w\-]*\d[\w\-]*)?)$", re.I)
+
+
 def next_sheet_id(filename: str = ""):
-    """The set is named after the file that was uploaded. Same name twice -> name_v2, name_v3...
-    Without a usable file name: SET<date>-001."""
+    """The set is named after the file that was uploaded ("Meir run 14.jpg" -> Meir_run_14);
+    same name twice -> name_v2, name_v3... A file name that means nothing (a random code
+    such as 0af44bd913ab, IMG_1234, a date) -> a simple running number: Sheet-1, Sheet-2..."""
     taken = {r["sheet_id"] for r in store.all()} | {
         os.path.splitext(f)[0] for f in os.listdir(SHEETS)} | {
         os.path.splitext(f)[0] for f in os.listdir(ORIG)}
     base = clean_name(filename)
+    if base and _MEANINGLESS.match(base):
+        base = ""
     if base:
         if base not in taken:
             return base
@@ -217,11 +227,8 @@ def next_sheet_id(filename: str = ""):
         while f"{base}_v{n}" in taken:
             n += 1
         return f"{base}_v{n}"
-    day = time.strftime("%Y%m%d")
-    n = 1
-    while f"SET{day}-{n:03d}" in taken:
-        n += 1
-    return f"SET{day}-{n:03d}"
+    n = 1 + max([int(m.group(1)) for t in taken if (m := re.fullmatch(r"Sheet-(\d+)", t))], default=0)
+    return f"Sheet-{n}"
 
 
 def _split_and_ingest(sheet_id, img, layout, name):

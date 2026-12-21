@@ -8,7 +8,20 @@ let mode = "first";        // first | edit | result
 let shownAt = 0;           // for measuring reading time
 const trail = [];          // scans finished in this session, for "← Previous scan"
 const imgUrl = (s) => `/images/${s.image_file}?v=${encodeURIComponent(s.scanned_at || "")}`;
-const sheetLine = (s) => s.sheet_id ? `Set ${s.sheet_id} · sample ${s.sheet_position} · ` : "";
+// names a person reads: "Sheet-3" -> "Sheet 3", "Meir_run_14" -> "Meir run 14"; a sample -> "Sheet 3 · Sample 9"
+const nice = (id) => String(id || "").replace(/[_-]+/g, " ").trim();
+const sampleName = (s) => s.sheet_id ? `${nice(s.sheet_id)} · Sample ${s.sheet_position}` : nice(s.sample_id);
+function whenText(t) {                     // "2026-12-21 16:27:09" -> "Today, 16:27" / "21 Dec 2026, 16:27"
+  const d = new Date(String(t || "").replace(" ", "T"));
+  if (isNaN(d)) return t || "";
+  const hm = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const day = new Date(); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - day) / 864e5);
+  if (diff === 0) return `Today, ${hm}`;
+  if (diff === -1) return `Yesterday, ${hm}`;
+  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${hm}`;
+}
+const sheetLine = () => "";
 const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 // status -> [badge class, short text]
 const STATUS = {
@@ -74,7 +87,7 @@ async function refreshQueue() {
       const next = queue[0];
       next ? openScan(next.scan_id) : show("stateEmpty");      // new scan opens by itself
     } else if (fresh.length && refreshQueue.ready) {
-      toast(`New scan received: ${fresh[0].sample_id}`);
+      toast(`New scan received: ${sampleName(fresh[0])}`);
     }
     refreshQueue.ready = true;
     refreshStats();
@@ -95,7 +108,7 @@ function renderQueue() {
   const tag = (s) => s.status === "pending" ? "" : `<span class="badge sec">${STATUS[s.status][1]}</span>`;
   const item = (s) => `
     <li data-id="${esc(s.scan_id)}" class="${current && current.scan_id === s.scan_id ? "active" : ""}">
-      <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(s.sample_id)} ${tag(s)}</div>
+      <div class="q-id">${s.sheet_id ? `<span class="q-pos">${esc(s.sheet_position)}</span>Sample ${esc(s.sheet_position)}` : esc(nice(s.sample_id))} ${tag(s)}</div>
       <div class="q-t">${esc(s.scan_id)} · ${esc(s.scanned_at.slice(11, 16))}</div>
     </li>`;
   // a sheet = one card (the map in the header shows its samples); single gels stay one per line
@@ -108,7 +121,7 @@ function renderQueue() {
     const mini = order.map((p) => `<i class="${here && +current.sheet_position === p ? "now" : open.has(p) ? "open" : "read"}"></i>`).join("");
     return `<li class="q-card${here ? " active" : ""}" data-id="${esc(here ? current.scan_id : first.scan_id)}" title="Open this sheet">
       <span class="q-mini" style="grid-template-columns:repeat(${n === 9 ? 3 : Math.min(n, 5)},1fr)">${mini}</span>
-      <span class="q-info"><b><bdi>${esc(g.key)}</bdi></b><small>${g.items.length} of ${n} left</small></span>
+      <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${g.items.length} of ${n} left</small></span>
       <button class="q-view" data-sheet="${esc(g.key)}" title="View the whole sheet" aria-label="View the whole sheet">▦</button></li>`;
   };
   $("#queueList").innerHTML = groups.map((g) => g.key ? card(g) : g.items.map(item).join("")).join("");
@@ -129,8 +142,9 @@ async function openScan(id) {
   $("#sheetBtn").classList.toggle("hidden", !s.sheet_id);
   setPrev($("#prevBtn"), s.scan_id);
   $("#scanId").textContent = s.scan_id;
-  $("#sampleId").textContent = s.sample_id;
-  $("#scanTime").textContent = `Scanned ${s.scanned_at}`;
+  $("#sampleId").textContent = sampleName(s);
+  $("#sampleId").title = `Sample ID: ${s.sample_id}`;
+  $("#scanTime").textContent = `Scanned ${whenText(s.scanned_at)}`;
   show("stateRead");
   if (loadImage.src !== imgUrl(s)) loadImage(imgUrl(s));
   renderStrip(s);
@@ -450,7 +464,7 @@ async function submitReading() {
   if (mode !== "edit") trail.push(s.scan_id);
   queue = queue.filter((q) => q.scan_id !== s.scan_id);
   renderQueue();
-  if (s.status === "retake") { toast(`${s.sample_id}: marked for photo retake`); return goNext(true); }
+  if (s.status === "retake") { toast(`${sampleName(s)}: marked for photo retake`); return goNext(true); }
   current = s;
   showResult(s);
   renderStrip(s);
@@ -469,7 +483,7 @@ function showResult(s) {
   // header
   $("#cmpSheetLine").textContent = sheetLine(s);
   $("#cmpScanId").textContent = s.scan_id;
-  $("#cmpSample").textContent = s.sample_id;
+  $("#cmpSample").textContent = sampleName(s);
   setPrev($("#prevBtn2"), s.scan_id);
   hide("#sheetBtn2", !s.sheet_id);
 
@@ -573,7 +587,7 @@ $("#editBtn").onclick = () => {
 $("#reopenBtn").onclick = async () => {
   const d = await send(`/api/scan/${current.scan_id}/reopen`);
   if (!d) return;
-  toast(`${d.sample_id} is back in the queue`);
+  toast(`${sampleName(d)} is back in the queue`);
   await refreshQueue();
   openScan(d.scan_id);
 };
@@ -602,7 +616,7 @@ function showSummary(id, sh) {
   const judged = xs.filter((x) => x.agree === "yes" || x.agree === "no");
   const agree = judged.filter((x) => x.agree === "yes").length;
   const diff = xs.filter((x) => x.agree === "no");
-  $("#sumTitle").innerHTML = `<span class="ok">✓</span> Sheet ${esc(id)} complete`;
+  $("#sumTitle").innerHTML = `<span class="ok">✓</span> ${esc(nice(id))} complete`;
   $("#sumStats").innerHTML = [["pos", "Positive"], ["neg", "Negative"], ["unc", "Unclear"], ["ret", "Retake"]]
     .map(([k, t]) => `<div class="${k}"><b>${c[k]}</b><span>${t}</span></div>`).join("");
   const p = judged.length ? Math.round((agree / judged.length) * 100) : 0;
@@ -704,7 +718,7 @@ function renderHistory() {
     const model = !read ? '<span class="muted">Hidden</span>' : r.status === "retake" ? '<span class="muted">Not shown</span>'
       : `<bdi>${esc(modelText(r.ai_label))}</bdi> <span class="muted">${pct(r.ai_confidence)}</span>`;
     return `<tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
-      <td>${r.sheet_id ? `${esc(r.sheet_id)} · <b>${esc(r.sheet_position)}</b>` : `<b>${esc(r.sample_id)}</b>`}<div class="muted small">${esc(r.scan_id)}</div></td>
+      <td>${r.sheet_id ? `${esc(nice(r.sheet_id))} · <b>${esc(r.sheet_position)}</b>` : `<b>${esc(r.sample_id)}</b>`}<div class="muted small">${esc(r.scan_id)}</div></td>
       <td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
       <td>${read ? `<bdi>${esc(r.human_result)}</bdi>${r.human_edited ? ' <span class="edited" title="Corrected after seeing the computer">✎</span>' : ""}` : "—"}</td>
       <td>${model}</td><td>${vt[r.verdict] || "—"}</td>
@@ -870,18 +884,13 @@ $("#rejectBtn").onclick = async (e) => {
   $("#approveNote").value = ""; toast("Candidate rejected. The active model did not change."); loadModel();
 };
 
-/* ---------------- input mode (scanner sends sheets of 9 or single gels) ---------------- */
-$("#inputMode").onchange = async (e) => {
-  await post("/api/settings", { input_mode: e.target.value });
-  toast(e.target.value === "sheet" ? "New scans are treated as sheets of 9 samples" : "New scans are treated as single gels");
-};
 
 /* ---------------- whole sheet ---------------- */
 let sheetOpen = null;
 async function openSheet(id, highlight) {
   const sh = await api(`/api/sheet/${id}`);
   sheetOpen = sh;
-  $("#sheetTitle").textContent = id;
+  $("#sheetTitle").textContent = nice(id);
   $("#sheetImg").src = `/sheets/${encodeURIComponent(id)}/preview.png?hl=${highlight || ""}&t=${Date.now()}`;
   const st = STATUS;
   const cols = sh.layout === "if9" ? 3 : Math.min(+sh.layout.split("x")[1] || 3, 5);
@@ -927,7 +936,7 @@ $("#resplitBtn").onclick = async () => {
 (async () => {
   LABELS = await api("/api/labels");
   const st = await api("/api/settings");
-  $("#inputMode").value = st.input_mode;
+  if (st.input_mode !== "sheet") post("/api/settings", { input_mode: "sheet" });   // single-gel mode was removed
   await refreshQueue();
   setInterval(refreshQueue, 2500);
 })();

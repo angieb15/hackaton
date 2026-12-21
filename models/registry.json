@@ -1,0 +1,20 @@
+{
+  "active": "base",
+  "threshold": 200,
+  "versions": [
+    {
+      "version": "base",
+      "file": null,
+      "status": "active",
+      "created_at": "2026-12-21 14:49:39",
+      "n_base": 3600,
+      "n_lab": 0,
+      "lab_ids": [],
+      "trigger": "Original model shipped with the app",
+      "approved_by": "",
+      "approved_at": "",
+      "metrics": null,
+      "notes": ""
+    }
+  ]
+}

@@ -34,10 +34,7 @@
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
       Scans folder
     </button>
-    <select id="inputMode" class="mode-sel" title="What the scanner sends">
-      <option value="sheet">Sheet of 9 samples</option>
-      <option value="single">Single gel</option>
-    </select>
+    <input type="hidden" id="inputMode" value="sheet"><!-- every scan is a sheet of 9 samples -->
     <label class="btn ghost" id="uploadBtn">
       <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
       Upload scan
@@ -403,7 +400,7 @@
 <div class="overlay hidden" id="sheetDlg" aria-modal="true" role="dialog">
   <div class="dialog sheet-dialog">
     <button class="close" id="sheetClose" aria-label="Close">×</button>
-    <h2>Test set <span id="sheetTitle"></span></h2>
+    <h2><span id="sheetTitle"></span></h2>
     <p class="muted small">The sheet was cut into separate gels; each one is analysed on its own. Click a sample to open it.</p>
     <div class="sheet-body">
       <div class="sheet-img"><img id="sheetImg" alt="Whole sheet with the cut lines"></div>
