@@ -1,0 +1,66 @@
+
+=== LOCKED TEST gels, given positions (n=900)
+whole answer correct 99.89% [95% CI 99.67%-100.00%], 1 errors | macro_f1=0.9990  mAP=1.0000  sens_any=1.0000  spec_any=1.0000
+pattern   n  sensitivity  specificity  precision    f1  fp  fn
+  IgG-κ 239          1.0        1.000      1.000 1.000   0   0
+  IgG-λ 173          1.0        1.000      1.000 1.000   0   0
+  IgA-κ 108          1.0        1.000      1.000 1.000   0   0
+  IgA-λ  72          1.0        1.000      1.000 1.000   0   0
+  IgM-κ  60          1.0        0.999      0.984 0.992   1   0
+  IgM-λ  32          1.0        1.000      1.000 1.000   0   0
+ Free κ  91          1.0        1.000      1.000 1.000   0   0
+ Free λ  47          1.0        1.000      1.000 1.000   0   0
+referral at confidence<0.5: 0.2% referred; the rest is 100.00% correct (0 errors); abnormal called negative and NOT referred: 0
+  x train/2cc2afbed9d0.jpg #7 truth=Biclonal: IgA-λ + IgM-λ + Free κ | pred=Triclonal: IgA-λ + IgM-κ + IgM-λ + Free κ | conf=0.18
+
+=== LOCKED TEST gels, end-to-end from raw photo (n=900)
+whole answer correct 99.89% [95% CI 99.67%-100.00%], 1 errors | macro_f1=0.9990  mAP=1.0000  sens_any=1.0000  spec_any=1.0000
+pattern   n  sensitivity  specificity  precision    f1  fp  fn
+  IgG-κ 239          1.0        1.000      1.000 1.000   0   0
+  IgG-λ 173          1.0        1.000      1.000 1.000   0   0
+  IgA-κ 108          1.0        1.000      1.000 1.000   0   0
+  IgA-λ  72          1.0        1.000      1.000 1.000   0   0
+  IgM-κ  60          1.0        0.999      0.984 0.992   1   0
+  IgM-λ  32          1.0        1.000      1.000 1.000   0   0
+ Free κ  91          1.0        1.000      1.000 1.000   0   0
+ Free λ  47          1.0        1.000      1.000 1.000   0   0
+referral at confidence<0.5: 0.2% referred; the rest is 100.00% correct (0 errors); abnormal called negative and NOT referred: 0
+  x train/2cc2afbed9d0.jpg #7 truth=Biclonal: IgA-λ + IgM-λ + Free κ | pred=Triclonal: IgA-λ + IgM-κ + IgM-λ + Free κ | conf=0.19
+referral reasons: {'low confidence': 2}
+
+=== LOCKED TEST strips (n=866)
+whole answer correct 97.23% [95% CI 95.74%-98.34%], 24 errors | macro_f1=0.9535  mAP=0.9948  sens_any=0.9961  spec_any=0.9820
+pattern  n  sensitivity  specificity  precision    f1  fp  fn
+  IgG-κ 57        0.982        0.985      0.824 0.896  12   1
+  IgG-λ 87        1.000        0.997      0.978 0.989   2   0
+  IgA-κ 30        0.967        1.000      1.000 0.983   0   1
+  IgA-λ 31        1.000        1.000      1.000 1.000   0   0
+  IgM-κ 13        1.000        1.000      1.000 1.000   0   0
+  IgM-λ  7        1.000        1.000      1.000 1.000   0   0
+ Free κ 10        1.000        0.998      0.833 0.909   2   0
+ Free λ 20        1.000        0.992      0.741 0.851   7   0
+referral at confidence<0.5: 14.1% referred; the rest is 99.60% correct (3 errors); abnormal called negative and NOT referred: 0
+  x image_0/0_1076.jpg  truth=Negative | pred=IgG-κ | conf=0.14
+  x image_0/0_1083.jpg  truth=Negative | pred=IgG-κ | conf=0.06
+  x image_0/0_1145.jpg  truth=Negative | pred=IgG-κ | conf=0.62
+  x image_0/0_1187.jpg  truth=Negative | pred=IgG-κ | conf=0.11
+  x image_0/0_1189.jpg  truth=Negative | pred=IgG-κ | conf=0.53
+  x image_0/0_1227.jpg  truth=Negative | pred=Free λ | conf=0.17
+  x image_0/0_1365.jpg  truth=Negative | pred=IgG-κ | conf=0.01
+  x image_0/0_1470.jpg  truth=Negative | pred=IgG-κ | conf=0.30
+  x image_0/0_1543.jpg  truth=Negative | pred=IgG-κ | conf=0.33
+  x image_0/0_2759.jpg  truth=Negative | pred=Free λ | conf=0.18
+  x image_0/0_952.jpg  truth=Negative | pred=IgG-κ | conf=0.55
+  x image_1/1_24.jpg  truth=IgG-κ | pred=IgG-κ + Free κ | conf=0.14
+  x image_1/1_405.jpg  truth=IgG-κ | pred=Negative | conf=0.34
+  x image_2/2_130.jpg  truth=IgG-λ | pred=IgG-λ + Free λ | conf=0.01
+  x image_2/2_17.jpg  truth=IgG-λ | pred=IgG-λ + Free λ | conf=0.08
+  x image_2/2_82.jpg  truth=IgG-λ | pred=IgG-λ + Free λ | conf=0.02
+  x image_3/3_157.jpg  truth=IgA-κ | pred=Free κ | conf=0.20
+  x image_4/4_52.jpg  truth=IgA-λ | pred=IgA-λ + Free λ | conf=0.01
+  x image_5/5_57.jpg  truth=IgM-κ | pred=Biclonal: IgG-κ + IgM-κ | conf=0.30
+  x image_6/6_31.jpg  truth=IgM-λ | pred=IgM-λ + Free λ | conf=0.13
+  x image_7/7_55.jpg  truth=Free κ | pred=IgG-κ + Free κ | conf=0.02
+  x image_7/7_9.jpg  truth=Free κ | pred=IgG-κ + Free κ | conf=0.15
+  x image_8/8_17.jpg  truth=Free λ | pred=IgG-λ + Free λ | conf=0.03
+  x image_8/8_42.jpg  truth=Free λ | pred=IgG-λ + Free λ | conf=0.08

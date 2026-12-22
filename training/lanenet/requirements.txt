@@ -1,0 +1,5 @@
+-r ../../requirements.txt
+pandas
+scikit-learn
+pytest
+# only for the ResNet-18 baseline: timm, torchvision

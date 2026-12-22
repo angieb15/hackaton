@@ -11,7 +11,7 @@
 <div class="welcome" id="welcome" role="dialog" aria-modal="true" aria-labelledby="wTitle">
   <div class="w-glow" aria-hidden="true"></div>
   <div class="w-card">
-    <div class="w-logo" aria-hidden="true"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="5" height="22" rx="2"/><rect x="11" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="19" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="18" y="15" width="7" height="3" rx="1.5" class="hot"/><rect x="2" y="15" width="7" height="3" rx="1.5" class="hot"/></svg></div>
+    <div class="w-logo" aria-hidden="true"><svg viewBox="322 284 380 316"><rect x="338" y="292" width="48" height="299" rx="24"/><rect x="413" y="292" width="48" height="299" rx="24" opacity="0.88"/><rect x="488" y="292" width="48" height="299" rx="24" opacity="0.5"/><rect x="563" y="292" width="48" height="299" rx="24" opacity="0.8"/><rect x="638" y="292" width="48" height="299" rx="24" opacity="0.67"/><rect x="330" y="365" width="64" height="30" rx="15" class="hot"/><rect x="405" y="406" width="64" height="30" rx="15" class="hot"/><rect x="480" y="472" width="64" height="30" rx="15" class="hot"/><rect x="555" y="335" width="64" height="30" rx="15" class="hot"/><rect x="630" y="518" width="64" height="30" rx="15" class="hot"/></svg></div>
     <h1 id="wTitle">Welcome to <span>Second Look</span></h1>
     <p class="w-sub">Immunofixation interpretation station</p>
     <div class="w-tabs" role="tablist">
@@ -35,7 +35,7 @@
 <header class="top">
   <div class="brand">
     <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 32 32"><rect x="3" y="5" width="5" height="22" rx="2"/><rect x="11" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="19" y="5" width="5" height="22" rx="2" opacity=".55"/><rect x="18" y="15" width="7" height="3" rx="1.5" class="hot"/><rect x="2" y="15" width="7" height="3" rx="1.5" class="hot"/></svg>
+      <svg viewBox="322 284 380 316"><rect x="338" y="292" width="48" height="299" rx="24"/><rect x="413" y="292" width="48" height="299" rx="24" opacity="0.88"/><rect x="488" y="292" width="48" height="299" rx="24" opacity="0.5"/><rect x="563" y="292" width="48" height="299" rx="24" opacity="0.8"/><rect x="638" y="292" width="48" height="299" rx="24" opacity="0.67"/><rect x="330" y="365" width="64" height="30" rx="15" class="hot"/><rect x="405" y="406" width="64" height="30" rx="15" class="hot"/><rect x="480" y="472" width="64" height="30" rx="15" class="hot"/><rect x="555" y="335" width="64" height="30" rx="15" class="hot"/><rect x="630" y="518" width="64" height="30" rx="15" class="hot"/></svg>
     </div>
     <div>
       <div class="brand-name">Second Look</div>
@@ -59,6 +59,10 @@
     <button class="btn ghost" id="inboxBtn" title="Open the folder the scanner saves to">
       <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
       Scans folder
+    </button>
+    <button class="btn ghost cam-open" title="Photograph a sheet with the camera">
+      <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1z"/><circle cx="12" cy="13" r="3.6"/></svg>
+      Take photo
     </button>
     <input type="hidden" id="inputMode" value="sheet"><!-- every scan is a sheet of 9 samples -->
     <label class="btn ghost" id="uploadBtn">
@@ -87,7 +91,8 @@
       <div class="drop" id="dropZone">
         <svg viewBox="0 0 48 48"><rect x="6" y="10" width="36" height="28" rx="4"/><path d="M14 30l7-8 6 6 4-4 5 6"/><circle cx="32" cy="18" r="3"/></svg>
         <h3>Waiting for a scan</h3>
-        <p>A new scan appears here automatically as soon as the scanner saves it to the <code>inbox</code> folder.<br>You can also drag an image here or click "Upload scan".</p>
+        <button class="btn primary cam-open cam-big">Take a photo of the sheet</button>
+        <p>You can also drag an image here or click "Upload scan". Files the scanner saves to the <code>inbox</code> folder appear by themselves.</p>
       </div>
     </div>
 
@@ -187,12 +192,36 @@
             <div class="band hidden" id="band"><span>Model marking</span></div></div></div>
           <div class="thumb-tools">
             <label class="toggle"><input type="checkbox" id="bandToggle" checked> <span class="mag">Model marking</span></label>
-            <label class="toggle"><input type="checkbox" id="annotToggle"> Analyzer boxes</label>
+            <label class="toggle" id="annotWrap"><input type="checkbox" id="annotToggle"> Analyzer boxes</label>
           </div>
           <details class="why-model" id="whyModel"><summary>Why did the model decide this?</summary>
             <dl class="meta" id="aiMeta"></dl><ul class="reasons" id="aiReasons"></ul></details>
         </article>
       </div>
+
+      <!-- evidence: what the networks saw, what they found, what the answer depends on -->
+      <details class="card evidence hidden" id="evBox">
+        <summary><b>What the computer saw</b> <span class="muted small" id="evHint"></span></summary>
+        <ul class="ev-why" id="evWhy"></ul>
+        <div class="ev-grid" id="evGrid">
+          <section>
+            <h4>How sure, for each antibody</h4>
+            <p>Reported from the dashed line. The thin line shows how far the networks differ. Click one to see its evidence.</p>
+            <div id="evBars"></div>
+          </section>
+          <section>
+            <h4>Where it finds a band</h4>
+            <p>Score of each antibody at each height of the gel. The strongest height decides.</p>
+            <div id="evRows"></div>
+          </section>
+          <section>
+            <h4 id="evMapTitle">What the answer depends on</h4>
+            <p id="evMapText"></p>
+            <div id="evMap"></div>
+          </section>
+        </div>
+        <div class="ev-foot muted small" id="evFoot"></div>
+      </details>
 
       <div class="retake-card card hidden" id="retakeCard">
         <h3>📷 Photo retake needed</h3>
@@ -351,7 +380,7 @@
       <ol>
         <li><b>Collection:</b> every interpreted gel with a verified final diagnosis is a new learning example.</li>
         <li><b>Fixed test set:</b> 20% of verified gels are permanently set aside for testing only. The model never learns from them, so comparisons are fair.</li>
-        <li><b>Automatic training:</b> when enough new gels accumulate (the threshold), a candidate model is built from the original data + lab data. Cases the computer got wrong get ×3 weight, since they teach the most.</li>
+        <li><b>Automatic training:</b> when enough new gels accumulate (the threshold), a candidate model is made by adapting the shipped networks to the lab's gels. Cases the computer got wrong get ×3 weight, since they teach the most.</li>
         <li><b>Comparison:</b> the candidate and the active model are tested on the same set. Approval is recommended only if accuracy does not drop <u>and</u> there are no more missed monoclonal bands.</li>
         <li><b>Human approval:</b> nothing changes without the lab manager's approval. Every version is kept, any earlier version can be restored, and every scan records which version gave its answer.</li>
       </ol>
@@ -361,10 +390,10 @@
 
 <!-- ======================= CHOOSE DIALOG ======================= -->
 <!-- details of the reading (Positive / Unclear / retake) -->
-<div class="overlay hidden" id="chooseDlg" role="dialog" aria-modal="true" aria-labelledby="formTitle">
+<div class="overlay hidden" id="chooseDlg" role="dialog" aria-labelledby="formTitle">
   <div class="dialog panel">
     <button class="close" id="chooseClose" aria-label="Close">×</button>
-    <h2 id="formTitle">—</h2>
+    <h2 id="formTitle" title="Drag to move · double-click to bring it back to the right">—</h2>
           <div class="sub hidden" id="posBox">
             <div class="kept" id="kept"></div>
             <h4 id="abTitle">Antibody 1</h4>
@@ -449,6 +478,27 @@
         </div>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- camera: live picture -> photo -> straight to the queue -->
+<div class="overlay hidden" id="camDlg" aria-modal="true" role="dialog" aria-labelledby="camTitle">
+  <div class="dialog cam-dialog">
+    <button class="close" id="camClose" aria-label="Close">×</button>
+    <h2 id="camTitle">Photograph a sheet</h2>
+    <p class="muted small">The whole sheet must be in the picture. Its exact place, size and direction do not matter: the samples are cut by the gels themselves.</p>
+    <div class="cam-view" id="camView">
+      <video id="camVideo" autoplay playsinline muted></video>
+      <canvas id="camShot" class="hidden"></canvas>
+      <div class="cam-msg" id="camMsg" role="status"></div>
+    </div>
+    <div class="cam-err hidden" id="camErr" role="alert"></div>
+    <div class="cam-foot">
+      <label>Camera <select id="camSel"></select></label>
+      <label><span>Sheet name <small>optional</small></span><input id="camName" maxlength="60" autocomplete="off" placeholder="Sheet-1, Sheet-2 …"></label>
+      <button class="btn primary" id="camShoot" disabled>Take photo <kbd>Space</kbd></button>
+    </div>
+    <small class="muted" id="camInfo"></small>
   </div>
 </div>
 

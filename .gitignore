@@ -26,3 +26,7 @@ training/if9/data/
 training/if9/out/
 training/ife_photos/data/
 training/ife_photos/out/
+
+# training runs of the networks
+runs/
+.pytest_cache/

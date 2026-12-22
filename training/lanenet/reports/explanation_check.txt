@@ -1,0 +1,4 @@
+gel window 24 {'clones': 77.0, 'right_lanes': 1.0, 'right_height': 1.0, 'score_lost_at_band': 0.978, 'score_lost_ELP': 0.084, 'score_lost_gaps': 0.003, 'gaps_worst': 0.016}
+gel untrained network (control) {'clones': 77.0, 'right_lanes': 0.169, 'right_height': 0.338, 'score_lost_at_band': 0.0, 'score_lost_ELP': 0.0, 'score_lost_gaps': 0.0, 'gaps_worst': 0.0}
+strip window 48 {'clones': 60.0, 'right_lanes': 1.0, 'right_height': 1.0, 'score_lost_at_band': 0.945, 'score_lost_ELP': 0.128, 'score_lost_gaps': 0.004, 'gaps_worst': 0.024}
+strip untrained network (control) {'clones': 60.0, 'right_lanes': 0.217, 'right_height': 0.45, 'score_lost_at_band': 0.0, 'score_lost_ELP': 0.0, 'score_lost_gaps': 0.0, 'gaps_worst': 0.0}

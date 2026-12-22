@@ -9,10 +9,10 @@ How it works
    form the GOLD TEST SET. Models never train on it - it is only used to
    compare models fairly.
 3. When enough new verified gels have accumulated (threshold, default 200),
-   a CANDIDATE model is trained automatically in the background on:
-       base data (features of the original training set, e.g. the 4000 images)
-     + our lab's verified gels (cases where human and computer disagreed get
-       extra weight - they teach the most).
+   a CANDIDATE model is trained automatically in the background: the five
+   networks shipped with the app are adapted to our lab's verified gels (cases
+   where human and computer disagreed get extra weight - they teach the most).
+   What the networks already know is protected, see ife/finetune.py.
 4. Candidate and active model are both scored on the gold test set.
    The system RECOMMENDS approval only if the candidate is at least as
    accurate AND does not miss more monoclonal cases.
@@ -30,19 +30,20 @@ import time
 from collections import Counter
 
 import cv2
-import joblib
 import numpy as np
-from model import DEFAULT_MODEL, FEATURE_VERSION, HEADER, TILE_H, TILE_W, GelModel, extract_features, fit, make_classifier
+import torch
 
-SAMPLE_SHAPE = (TILE_H + HEADER, TILE_W)     # a sample cut by sheet.split_if9 (with the letter strip)
+import model as engine
+from ife.finetune import finetune
+from model import ANTIBODIES, KEYS, N_BASE, SHIPPED, GelModel
+from store import split_abs
 
-TRAINABLE = {"negative", "G-K", "G-L", "A-K", "A-L", "M-K", "M-L", "free-K", "free-L"}
 GOLD_EVERY = 5               # 1 in 5 verified gels -> gold test set (20%)
+MIN_TRAIN = 10               # fewer verified gels than this cannot teach anything
 MIN_GOLD = 30                # below this the comparison is not statistically reliable
 DISAGREE_WEIGHT = 3.0        # extra weight for cases the computer got wrong
 DEFAULT_THRESHOLD = 200
 BASE_TRIGGER = "Original model shipped with the app"
-BASE_FEATURES = os.path.join(os.path.dirname(DEFAULT_MODEL), "base_features.npz")
 
 
 def now():
@@ -53,41 +54,61 @@ def is_gold(scan_id: str) -> bool:
     return int(hashlib.md5(scan_id.encode()).hexdigest(), 16) % GOLD_EVERY == 0
 
 
+def final_antibodies(r):
+    """The verified answer as a list of (heavy, light), or None when it cannot teach the model
+    (borderline, a chain that was not seen, "more than one" without saying which)."""
+    label = r.get("final_label")
+    if label == "negative":
+        return []
+    if label in KEYS:
+        return [ANTIBODIES[KEYS.index(label)]]
+    abs_ = split_abs(r.get("final_antibodies"))
+    return abs_ if label == "biclonal" and len(abs_) > 1 and all(a in ANTIBODIES for a in abs_) else None
+
+
 def verified(rows):
-    """Records usable for learning: interpreted, final diagnosis set, known class."""
+    """Records usable for learning: interpreted, with a final diagnosis the model can express."""
     # an inconclusive comparison is not a reliable answer - not used for training
-    return [r for r in rows if r.get("status") == "done" and r.get("final_label") in TRAINABLE
-            and r.get("verdict") != "inconclusive"]
+    return [r for r in rows if r.get("status") == "done" and r.get("verdict") != "inconclusive"
+            and final_antibodies(r) is not None]
 
 
-def evaluate(gm: GelModel | None, X, y) -> dict | None:
-    if gm is None or len(y) == 0:
+def _targets(rows):
+    y = np.zeros((len(rows), len(ANTIBODIES)), np.float32)
+    for i, r in enumerate(rows):
+        for a in final_antibodies(r):
+            y[i, ANTIBODIES.index(a)] = 1
+    return y
+
+
+def evaluate(gm: GelModel | None, crops, rows) -> dict | None:
+    """Right = every antibody of the final diagnosis named, and nothing else."""
+    if gm is None or not rows:
         return None
-    pred = gm.predict_X(X).astype(str)
-    y = np.asarray(y).astype(str)
-    pos = y != "negative"
-    per_class = {}
-    for c in sorted(set(y)):
-        m = y == c
-        per_class[c] = {"n": int(m.sum()), "recall": round(float((pred[m] == c).mean()), 3)}
-    errors = [{"true": t, "pred": p} for t, p in zip(y, pred) if t != p]
+    y = [final_antibodies(r) for r in rows]
+    res = [x for i in range(0, len(crops), 32) for x in gm.read(crops[i:i + 32])]
+    ok = np.array([x.label != "review" and set(x.antibodies) == set(t) for x, t in zip(res, y)])
+    true = [engine.label_of(t) for t in y]
+    per_class = {c: {"n": true.count(c), "recall": round(float(ok[[t == c for t in true]].mean()), 3)} for c in sorted(set(true))}
     return {
-        "n": int(len(y)),
-        "accuracy": round(float((pred == y).mean()), 4),
-        "missed_positive": int((pos & (pred == "negative")).sum()),   # most dangerous error
-        "false_positive": int((~pos & ~np.isin(pred, ["negative", "review"])).sum()),
+        "n": len(y),
+        "accuracy": round(float(ok.mean()), 4),
+        "missed_positive": sum(bool(t) and x.label == "negative" for x, t in zip(res, y)),   # most dangerous error
+        "false_positive": sum(not t and x.label not in ("negative", "review") for x, t in zip(res, y)),
+        "unclear": sum(x.label == "review" for x in res),
         "per_class": per_class,
-        "errors": Counter(f"{e['true']}→{e['pred']}" for e in errors).most_common(8),
+        "errors": Counter(f"{t}→{x.label}" for x, t, k in zip(res, true, ok) if not k).most_common(8),
     }
 
 
 class ModelManager:
-    def __init__(self, data_dir: str, store):
+    def __init__(self, data_dir: str, store, crop_of):
+        """crop_of(row) -> the picture the networks receive for this record, or None."""
         self.dir = os.path.join(data_dir, "models")
         os.makedirs(self.dir, exist_ok=True)
         self.reg_path = os.path.join(self.dir, "registry.json")
-        self.cache_path = os.path.join(self.dir, "features_cache.joblib")
-        self.images_dir = os.path.join(data_dir, "storage", "images")
+        self.crop_of = crop_of
+        self._other = (None, None)               # last version loaded besides the active one
         self.store = store
         self.lock = threading.Lock()
         self.state = {"running": False, "stage": "", "progress": 0.0, "error": "", "trigger": ""}
@@ -96,19 +117,21 @@ class ModelManager:
 
     # ------------------------------------------------------------ registry
     def _load_registry(self):
+        reg = {"active": SHIPPED, "threshold": DEFAULT_THRESHOLD, "versions": []}
         if os.path.exists(self.reg_path):
             with open(self.reg_path, encoding="utf-8") as f:
                 reg = json.load(f)
-            for v in reg["versions"]:            # registries created by the Hebrew version
-                if v["version"] == "base" and v.get("trigger", "").startswith("המודל"):
-                    v["trigger"] = BASE_TRIGGER
-            return reg
-        base = {"version": "base", "file": None, "status": "active", "created_at": now(),
-                "n_base": self._base_size(), "n_lab": 0, "lab_ids": [],
-                "trigger": BASE_TRIGGER, "approved_by": "", "approved_at": "",
-                "metrics": None, "notes": ""}
-        reg = {"active": "base", "threshold": DEFAULT_THRESHOLD, "versions": [base]}
-        self._save(reg)
+        if not any(v["version"] == SHIPPED for v in reg["versions"]):
+            # first start with this model: versions of an earlier engine stay in the list, but cannot run any more
+            for v in reg["versions"]:
+                v["status"] = "rejected" if v["status"] == "rejected" else "superseded"
+                v["notes"] = v.get("notes") or f"Earlier engine, replaced by {SHIPPED}"
+            reg["versions"].append({
+                "version": SHIPPED, "file": None, "status": "active", "created_at": now(),
+                "n_base": N_BASE, "n_lab": 0, "lab_ids": [], "trigger": BASE_TRIGGER, "approved_by": "",
+                "approved_at": "", "metrics": None, "notes": ""})
+            reg["active"] = SHIPPED
+            self._save(reg)
         return reg
 
     def _save(self, reg=None):
@@ -117,46 +140,37 @@ class ModelManager:
             json.dump(reg or self.reg, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.reg_path)
 
-    def _base_size(self):
-        if os.path.exists(BASE_FEATURES):
-            return int(len(np.load(BASE_FEATURES, allow_pickle=False)["y"]))
-        return 0
-
     def _version(self, v):
         return next((x for x in self.reg["versions"] if x["version"] == v), None)
 
     def _load(self, v):
         info = self._version(v)
-        path = DEFAULT_MODEL if (not info or not info["file"]) else os.path.join(self.dir, info["file"])
-        gm = GelModel.load(path)
-        if gm is None and path != DEFAULT_MODEL:          # a version made for older features
-            print(f"[model] version {v} does not fit this program - using the model shipped with the app")
-            gm = GelModel.load(DEFAULT_MODEL)
-        return gm
+        if not info or info["status"] == "superseded" and not str(info.get("file", "")).endswith(".pt"):
+            return None
+        return GelModel.load(os.path.join(self.dir, info["file"]) if info["file"] else None)
+
+    def get(self, version):
+        """The model that gave an earlier answer (its evidence must come from the same networks)."""
+        if version == self.active:
+            return self.model
+        with self.lock:
+            if self._other[0] != version:
+                self._other = (version, self._load(version))
+            return self._other[1]
 
     @property
     def active(self):
         return self.reg["active"]
 
     # ------------------------------------------------------------ data
-    def _features(self, rows, progress_from, progress_to):
-        cache = joblib.load(self.cache_path) if os.path.exists(self.cache_path) else {}
-        if cache.get("__features__") != FEATURE_VERSION:      # features changed -> measure again
-            cache = {"__features__": FEATURE_VERSION}
-        X, keep = [], []
+    def _crops(self, rows, progress_from, progress_to):
+        out = []
         for i, r in enumerate(rows):
-            sid = r["scan_id"]
-            if sid not in cache:
-                img = cv2.imread(os.path.join(self.images_dir, r["image_file"]))
-                if img is None or img.shape[:2] != SAMPLE_SHAPE:   # only samples cut from 9 IF sheets
-                    continue
-                cache[sid] = extract_features(img)
-            X.append(cache[sid])
-            keep.append(r)
-            if i % 10 == 0:
-                self.state["progress"] = progress_from + (progress_to - progress_from) * (i + 1) / max(len(rows), 1)
-        joblib.dump(cache, self.cache_path)
-        return (np.stack(X) if X else np.zeros((0, 1))), keep
+            c = self.crop_of(r)
+            if c is not None:
+                out.append((c, r))
+            self.state["progress"] = progress_from + (progress_to - progress_from) * (i + 1) / len(rows)
+        return [c for c, _ in out], [r for _, r in out]
 
     def counts(self):
         v = verified(self.store.all())
@@ -192,46 +206,39 @@ class ModelManager:
             gold_rows = [r for r in v if is_gold(r["scan_id"])]
             train_rows = [r for r in v if not is_gold(r["scan_id"])]
 
-            self.state["stage"] = "Extracting features from lab gels"
-            Xl, train_rows = self._features(train_rows, 0.0, 0.5)
-            Xg, gold_rows = self._features(gold_rows, 0.5, 0.65)
-            yl = np.array([r["final_label"] for r in train_rows])
-            yg = np.array([r["final_label"] for r in gold_rows])
-            wl = np.array([DISAGREE_WEIGHT if r.get("auto_match") == "no" else 1.0 for r in train_rows])
+            self.state["stage"] = "Collecting the verified gels"
+            crops, train_rows = self._crops(train_rows, 0.0, 0.08)
+            gold, gold_rows = self._crops(gold_rows, 0.08, 0.1)
+            if len(crops) < MIN_TRAIN:
+                raise RuntimeError(f"At least {MIN_TRAIN} verified gels are needed to train (now {len(crops)})")
+            w = np.array([DISAGREE_WEIGHT if r.get("auto_match") == "no" else 1.0 for r in train_rows])
 
-            parts_X, parts_y, parts_w = [], [], []
-            n_base = 0
-            if os.path.exists(BASE_FEATURES):
-                b = np.load(BASE_FEATURES, allow_pickle=False)
-                parts_X.append(b["X"].astype(np.float32)); parts_y.append(b["y"].astype(str)); parts_w.append(np.ones(len(b["y"])))
-                n_base = len(b["y"])
-            if len(yl):
-                parts_X.append(Xl); parts_y.append(yl); parts_w.append(wl)
-            if not parts_X:
-                raise RuntimeError("No training data")
-            X, y, w = np.concatenate(parts_X), np.concatenate(parts_y), np.concatenate(parts_w)
-            if len(set(y)) < 2:
-                raise RuntimeError("At least two diagnosis types are needed to train")
+            self.state["stage"] = "Adapting the networks to the lab's gels"
+            # always from the shipped networks and all lab gels: errors of earlier versions do not add up
+            shipped = self.model if self.active == SHIPPED else GelModel.load()
+            if shipped is None:
+                raise RuntimeError("The model shipped with the app could not be loaded")
+            states = finetune(shipped.states(), np.stack(crops), _targets(train_rows), w, engine._device(),
+                              progress=lambda f: self.state.update(progress=0.1 + 0.8 * f))
 
-            self.state.update(stage="Training new model", progress=0.7)
-            clf = fit(make_classifier(), X, y, sample_weight=w)
-            cand = GelModel(clf, sorted(set(map(str, y))))
+            num = 1 + sum(x["version"].startswith("v") for x in self.reg["versions"])
+            ver = f"v{num}"
+            fn = f"{ver}.pt"
+            torch.save({"members": states, "from": SHIPPED}, os.path.join(self.dir, fn))
+            cand = GelModel.load(os.path.join(self.dir, fn))
 
-            self.state.update(stage="Comparing with the active model on the fixed test set", progress=0.9)
-            m_new, m_old = evaluate(cand, Xg, yg), evaluate(self.model, Xg, yg)
+            self.state.update(stage="Comparing with the active model on the fixed test set", progress=0.92)
+            m_new, m_old = evaluate(cand, gold, gold_rows), evaluate(self.model, gold, gold_rows)
 
             with self.lock:
                 for x in self.reg["versions"]:
                     if x["status"] == "candidate":
                         x["status"] = "superseded"
-                num = 1 + sum(x["version"] != "base" for x in self.reg["versions"])
-                ver = f"v{num}"
-                fn = f"{ver}.joblib"
-                cand.save(os.path.join(self.dir, fn))
                 self.reg["versions"].append({
                     "version": ver, "file": fn, "status": "candidate", "created_at": now(),
-                    "n_base": n_base, "n_lab": int(len(yl)), "lab_ids": [r["scan_id"] for r in train_rows],
-                    "n_disagreements": int((wl > 1).sum()), "lab_classes": dict(Counter(yl.tolist())),
+                    "n_base": N_BASE, "n_lab": len(train_rows), "lab_ids": [r["scan_id"] for r in train_rows],
+                    "n_disagreements": int((w > 1).sum()),
+                    "lab_classes": dict(Counter(engine.label_of(final_antibodies(r)) for r in train_rows)),
                     "trigger": trigger, "compared_with": self.active,
                     "metrics": m_new, "active_metrics": m_old,
                     "recommendation": self._recommend(m_new, m_old),
@@ -304,4 +311,4 @@ class ModelManager:
         return {"active": self.active, "threshold": self.reg["threshold"], "counts": self.counts(),
                 "state": self.state, "versions": list(reversed(vs)),
                 "candidate": next((x for x in vs if x["status"] == "candidate"), None),
-                "min_gold": MIN_GOLD, "base_features": os.path.exists(BASE_FEATURES)}
+                "min_gold": MIN_GOLD}

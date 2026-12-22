@@ -1,13 +1,27 @@
 {
-  "active": "base",
+  "active": "lanenet-1",
   "threshold": 200,
   "versions": [
     {
       "version": "base",
       "file": null,
-      "status": "active",
+      "status": "superseded",
       "created_at": "2026-12-21 14:49:39",
       "n_base": 3600,
+      "n_lab": 0,
+      "lab_ids": [],
+      "trigger": "Original model shipped with the app",
+      "approved_by": "",
+      "approved_at": "",
+      "metrics": null,
+      "notes": "Earlier engine, replaced by lanenet-1"
+    },
+    {
+      "version": "lanenet-1",
+      "file": null,
+      "status": "active",
+      "created_at": "2026-12-22 10:00:00",
+      "n_base": 7055,
       "n_lab": 0,
       "lab_ids": [],
       "trigger": "Original model shipped with the app",

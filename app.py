@@ -5,7 +5,8 @@ Second Look - interpretation station (local web app).
 
 How a scan flows
 ----------------
-1. The scanner/camera saves an image into  inbox/   (or the user uploads it).
+1. The reader takes a photo with the camera from the screen, uploads a file,
+   or the scanner saves an image into  inbox/.
 2. In the background the computer analyses it immediately and saves its
    answer in storage/records.csv  - the answer is NOT sent to the browser.
 3. The browser shows the image (zoom / pan / contrast). The lab worker answers:
@@ -17,6 +18,8 @@ How a scan flows
 """
 from __future__ import annotations
 
+import hashlib
+import queue as fifo
 import secrets
 import json
 import re
@@ -27,17 +30,19 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import Counter
 from urllib.parse import quote
 
 import cv2
+import numpy as np
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import model as gelmodel
 from gel_analyzer import analyze, draw
-from sheet import LAYOUTS, draw_split, looks_like_if9, split_if9, split_sheet
+from sheet import LAYOUTS, SheetNotFound, cut, draw_marks, draw_split
 from retrain import ModelManager
-from store import LABEL_TEXT, Store, now
+from store import LABEL_TEXT, Store, ab_text, canonical, join_abs, now, split_abs
 
 # RES  = read-only program files (static/, models/) - inside the .app when packaged
 # DATA = where scans and records are kept - the user's Documents when packaged
@@ -60,12 +65,15 @@ IMAGES = os.path.join(STORAGE, "images")
 ANNOT = os.path.join(STORAGE, "annotated")
 ORIG = os.path.join(STORAGE, "originals")
 SHEETS = os.path.join(STORAGE, "sheets")
-for d in (INBOX, IMAGES, ANNOT, ORIG, SHEETS):
+CROPS = os.path.join(STORAGE, "crops")          # exactly what the networks received, one per sample
+EVIDENCE = os.path.join(STORAGE, "evidence")    # what they found and what the answer depends on
+NOT_READ = os.path.join(STORAGE, "photos_not_read")   # camera photos in which the gels were not found
+for d in (INBOX, IMAGES, ANNOT, ORIG, SHEETS, CROPS, EVIDENCE, NOT_READ):
     os.makedirs(d, exist_ok=True)
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
 store = Store(os.path.join(STORAGE, "records.csv"))
-models = ModelManager(DATA, store)      # active model + versions + retraining
+models = ModelManager(DATA, store, crop_of=lambda r: load_crop(r))      # active model + versions + retraining
 app = Flask(__name__, static_folder=os.path.join(RES, "static"), static_url_path="/static")
 
 
@@ -193,7 +201,7 @@ logging.getLogger("werkzeug").addFilter(_QuietPolling())
 # settings: what arrives from the scanner - a sheet of 9 samples or a single gel
 # --------------------------------------------------------------------------- #
 SETTINGS_FILE = os.path.join(DATA, "settings.json")
-DEFAULT_SETTINGS = {"input_mode": "sheet", "layout": "if9"}
+DEFAULT_SETTINGS = {"input_mode": "sheet", "layout": "if9", "camera": ""}      # camera: the one chosen last
 
 
 def load_settings():
@@ -222,6 +230,17 @@ def computer_text(label):
     if label in ("negative", "review", "retake", ""):
         return {"review": "Unclear · borderline finding"}.get(label, text(label))
     return "Positive · " + text(label)
+
+
+UNSURE_TEXT = {"not an IFE sample": "Unclear · not recognised as an IFE sample",
+               "unreliable gel alignment": "Unclear · the samples were not located precisely"}
+
+
+def computer_answer(label, antibodies, unsure=""):
+    """The same with every antibody named: "Positive · IgG κ + λ only"."""
+    if label == "biclonal" and antibodies:
+        return "Positive · " + " + ".join(ab_text(h, l) for h, l in antibodies)
+    return UNSURE_TEXT.get(unsure) or computer_text(label)
 
 
 def rule_label(res):
@@ -258,14 +277,45 @@ def band_mark(res, label, w, h):
             "y0": round((b.pixel_y - half) / h, 4), "y1": round((b.pixel_y + half) / h, 4)}
 
 
-def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
-           position: int | str = "") -> dict:
-    """One gel image -> one row. For a sheet, ingest_sheet() passes the cut-out
-    image and its place on the sheet."""
-    if img is None:
-        img = cv2.imread(path)
-    if img is None:
-        raise ValueError("cannot read image")
+def _crop_file(scan_id):
+    return os.path.join(CROPS, scan_id + ".png")
+
+
+def load_crop(r):
+    """What the networks received for this record (RGB). Samples scanned before this model have no
+    such picture: it is cut again from the saved sheet, so that the lab's earlier work still counts."""
+    f = _crop_file(r["scan_id"])
+    if not os.path.exists(f) and r["sheet_id"]:
+        meta, img = _sheet_meta(r["sheet_id"]), cv2.imread(os.path.join(SHEETS, r["sheet_id"] + ".png"))
+        if not meta or img is None or meta.get("layout") != "if9":
+            return None
+        found = gelmodel.find_gel(img)
+        if not found:
+            return None
+        for x in _sheet_rows(r["sheet_id"]):
+            crop = gelmodel.crop_gel(found[0], found[1], int(x["sheet_position"]))
+            if not os.path.exists(_crop_file(x["scan_id"])):
+                cv2.imwrite(_crop_file(x["scan_id"]), cv2.cvtColor(crop, cv2.COLOR_RGB2BGR))
+    img = cv2.imread(f)
+    return None if img is None else cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+
+def _answer_fields(scan_id, cell, m):
+    """The model's answer `m` as fields of the record, and the picture with its marks."""
+    cv2.imwrite(_crop_file(scan_id), cv2.cvtColor(cell["crop"], cv2.COLOR_RGB2BGR))
+    category = {"negative": "negative", "review": "review", "biclonal": "biclonal"}.get(m.label, "monoclonal")
+    return dict(
+        computer_result=computer_answer(m.label, m.antibodies, m.why_unsure),
+        ai_label=m.label, ai_call=text(m.label), ai_category=category, ai_confidence=m.confidence,
+        ai_source="model", ai_rule_label="", ai_model_label=m.label, ai_model_version=models.active,
+        ai_top3=json.dumps(m.top, ensure_ascii=False), ai_scores=json.dumps(m.scores), ai_unsure=m.why_unsure,
+        ai_antibodies=m.antibody_text, ai_votes=f"{m.votes}/{m.networks}" if m.networks else "",
+        ai_reasons=" | ".join(m.reasons), ai_band=json.dumps(m.band, ensure_ascii=False)), gelmodel.draw(cell["image"], m.band)
+
+
+def ingest(path: str, cell: dict, reading=None, sample_id: str = "", sheet_id: str = "", source: str = "") -> dict:
+    """One sample -> one row. `cell` is a sample cut by sheet.cut(), `reading` the model's answer."""
+    img = cell["image"]
     # never reuse a number whose picture is still on disk (e.g. after "delete all data")
     scan_id = store.next_id(taken=lambda sid: os.path.exists(os.path.join(IMAGES, sid + ".png")))
     if sheet_id:
@@ -275,35 +325,78 @@ def ingest(path: str, sample_id: str = "", img=None, sheet_id: str = "",
         shutil.copy2(path, os.path.join(ORIG, scan_id + ext))
         orig = os.path.basename(path)
     cv2.imwrite(os.path.join(IMAGES, scan_id + ".png"), img)      # browser-friendly copy
-
-    res = analyze(img)
-    rl = rule_label(res)
-    h_img, w_img = img.shape[:2]
-    ai_label, conf, src, top3, ml, ver = rl, res.confidence, "rules", {}, "", "rules"
-    category, reasons = res.category, res.reasons
-    band = band_mark(res, ai_label, w_img, h_img)
-    annotated_img = draw(img, res, caption=False)
-    gm = models.model
-    if gm is not None:          # the trained model decides; the rules are only a fallback
-        ml, mconf, top3 = gm.predict(img)
-        ai_label, conf, src, ver = ml, mconf, "model", models.active
-        category = {"negative": "negative", "review": "review", "biclonal": "biclonal"}.get(ml, "monoclonal")
-        reasons = gelmodel.explain(img, ml, top3)
-        band = gelmodel.band_mark(img, ml)
-        annotated_img = gelmodel.draw(img, ml)
-    cv2.imwrite(os.path.join(ANNOT, scan_id + ".png"), annotated_img)
     row = dict(
-        scan_id=scan_id, sheet_id=sheet_id, sheet_position=position,
+        scan_id=scan_id, sheet_id=sheet_id, sheet_position=cell["position"] if sheet_id else "",
         sample_id=sample_id or os.path.splitext(os.path.basename(path))[0],
-        image_file=scan_id + ".png", original_file=orig, scanned_at=now(),
-        computer_result=computer_text(ai_label),
-        ai_label=ai_label, ai_call=text(ai_label), ai_category=category,
-        ai_confidence=round(conf, 3), ai_source=src, ai_rule_label=rl, ai_model_label=ml,
-        ai_top3=json.dumps(top3, ensure_ascii=False), ai_model_version=ver,
-        ai_reasons=" | ".join(reasons), status="pending",
-        ai_band=json.dumps(band),
-    )
+        image_file=scan_id + ".png", original_file=orig, scanned_at=now(), sample_kind=cell["kind"], source=source, status="pending")
+    if reading is not None:
+        fields, annotated_img = _answer_fields(scan_id, cell, reading)
+        row.update(fields)
+    else:                       # the networks could not be loaded: simple interpretation rules
+        res = analyze(img)
+        rl, annotated_img = rule_label(res), draw(img, res, caption=False)
+        row.update(
+            computer_result=computer_text(rl), ai_label=rl, ai_call=text(rl), ai_category=res.category,
+            ai_confidence=round(res.confidence, 3), ai_source="rules", ai_rule_label=rl, ai_model_version="rules",
+            ai_top3="{}", ai_reasons=" | ".join(res.reasons),
+            ai_band=json.dumps(band_mark(res, rl, img.shape[1], img.shape[0])))
+    cv2.imwrite(os.path.join(ANNOT, scan_id + ".png"), annotated_img)
     return store.add(row)
+
+
+def _read_cells(cells):
+    """The model's answers for the samples of one picture, all in one go."""
+    if models.model is None:
+        return [None] * len(cells)
+    return models.model.read([c["crop"] for c in cells], cells[0]["kind"], cells[0]["reliable"])
+
+
+# --------------------------------------------------------------------------- #
+# evidence: worked out in the background right after a scan (about a second per
+# sample), so that it is ready when the reader has answered. It is never sent before.
+# --------------------------------------------------------------------------- #
+_evidence_jobs = fifo.Queue()
+_evidence_lock = threading.Lock()
+
+
+def evidence_for(r):
+    """The evidence behind one stored answer, or None (e.g. scanned with an earlier engine)."""
+    f = _crop_file(r["scan_id"])
+    if r["ai_source"] != "model" or not os.path.exists(f):
+        return None
+    out = os.path.join(EVIDENCE, r["scan_id"] + ".json")
+    with open(f, "rb") as h:                          # ties the evidence to this very picture and model
+        key = hashlib.md5(h.read()).hexdigest() + "-" + r["ai_model_version"]
+    with _evidence_lock:
+        try:
+            with open(out, encoding="utf-8") as h:
+                d = json.load(h)
+            if d["key"] == key:
+                return d
+        except (OSError, ValueError, KeyError):
+            pass
+        gm, crop = models.get(r["ai_model_version"]), load_crop(r)
+        if gm is None or crop is None:
+            return None
+        d = {"key": key} | gm.evidence(crop, r["sample_kind"] or "gel")
+        if store.get(r["scan_id"]):                   # deleted in the meantime: leave nothing behind
+            with open(out + ".tmp", "w", encoding="utf-8") as h:
+                json.dump(d, h, ensure_ascii=False)
+            os.replace(out + ".tmp", out)
+        return d
+
+
+def _evidence_worker():
+    while True:
+        r = store.get(_evidence_jobs.get())
+        try:
+            if r:
+                evidence_for(r)
+        except Exception as e:                        # it is worked out again when somebody asks for it
+            print(f"[evidence] {r['scan_id']}: {e}")
+
+
+threading.Thread(target=_evidence_worker, daemon=True).start()
 
 
 def clean_name(filename: str) -> str:
@@ -320,15 +413,16 @@ _MEANINGLESS = re.compile(
     r"([_\-]?[\w\-]*\d[\w\-]*)?)$", re.I)
 
 
-def next_sheet_id(filename: str = ""):
+def next_sheet_id(filename: str = "", chosen: bool = False):
     """The set is named after the file that was uploaded ("Meir run 14.jpg" -> Meir_run_14);
     same name twice -> name_v2, name_v3... A file name that means nothing (a random code
-    such as 0af44bd913ab, IMG_1234, a date) -> a simple running number: Sheet-1, Sheet-2..."""
+    such as 0af44bd913ab, IMG_1234, a date) -> a simple running number: Sheet-1, Sheet-2...
+    `chosen`: a person typed the name, so it is kept as it is, numbers too."""
     taken = {r["sheet_id"] for r in store.all()} | {
         os.path.splitext(f)[0] for f in os.listdir(SHEETS)} | {
         os.path.splitext(f)[0] for f in os.listdir(ORIG)}
     base = clean_name(filename)
-    if base and _MEANINGLESS.match(base):
+    if base and not chosen and _MEANINGLESS.match(base):
         base = ""
     if base:
         if base not in taken:
@@ -341,41 +435,86 @@ def next_sheet_id(filename: str = ""):
     return f"Sheet-{n}"
 
 
-def _split_and_ingest(sheet_id, img, layout, name):
-    rows, cols = LAYOUTS[layout]
-    cells = split_if9(img) if layout == "if9" else split_sheet(img, rows, cols)
+def _save_sheet_meta(sheet_id, layout, cells, name, source=""):
     with open(os.path.join(SHEETS, sheet_id + ".json"), "w", encoding="utf-8") as f:
-        json.dump({"sheet_id": sheet_id, "layout": layout, "file": name,
-                   "boxes": [c["box"] for c in cells], "at": now()}, f)
-    return [ingest(name, f"{sheet_id}-{c['position']}", c["image"], sheet_id, c["position"])
-            for c in cells]
+        json.dump({"sheet_id": sheet_id, "layout": layout, "file": name, "boxes": [c["box"] for c in cells],
+                   "quads": [c.get("quad") for c in cells], "source": source, "at": now()}, f)
 
 
-def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "") -> list:
+def _store_cells(sheet_id, layout, cells, name, source=""):
+    _save_sheet_meta(sheet_id, layout, cells, name, source)
+    rows = [ingest(name, c, m, f"{sheet_id}-{c['position']}", sheet_id, source) for c, m in zip(cells, _read_cells(cells))]
+    for r in rows:
+        _evidence_jobs.put(r["scan_id"])
+    return rows
+
+
+def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "", source: str = "") -> list:
     """A test-set sheet (9 samples): keep the whole sheet, cut it into single
-    gels and analyse each one separately."""
+    gels and analyse each one separately. A camera photo is accepted only if the gels
+    themselves were found in it (else SheetNotFound): it can simply be taken again."""
     img = cv2.imread(path)
     if img is None:
         raise ValueError("cannot read image")
     layout = layout or load_settings()["layout"]
-    # a 9 IF sheet is cut by its print layout; anything else by finding the gaps
-    if layout in ("if9", "3x3"):
-        layout = "if9" if looks_like_if9(img) else "3x3"
+    # a 9 IF sheet is cut by the position of its gels (and turned upright); anything else by finding the gaps
+    layout, img, cells = cut(img, "if9" if source == "camera" else "auto" if layout in ("if9", "3x3") else layout)
     sheet_id = sheet_id or next_sheet_id(path)
     shutil.copy2(path, os.path.join(ORIG, sheet_id + os.path.splitext(path)[1].lower()))
     cv2.imwrite(os.path.join(SHEETS, sheet_id + ".png"), img)
-    return _split_and_ingest(sheet_id, img, layout, os.path.basename(path))
+    return _store_cells(sheet_id, layout, cells, os.path.basename(path), source)
 
 
-def ingest_any(path, sample_id="", mode=None):
+def ingest_any(path, sample_id="", mode=None, source=""):
     mode = mode or load_settings()["input_mode"]
     if mode == "sheet":
-        return ingest_sheet(path)
-    return [ingest(path, sample_id)]
+        return ingest_sheet(path, source=source)
+    img = cv2.imread(path)
+    if img is None:
+        raise ValueError("cannot read image")
+    _, _, cells = cut(img, "1x1")
+    r = ingest(path, cells[0], _read_cells(cells)[0], sample_id, source=source)
+    _evidence_jobs.put(r["scan_id"])
+    return [r]
+
+
+def reread_unread():
+    """After a change of engine: samples that nobody has read yet are read again by the networks, so that
+    their answers come with names and evidence. Samples that were read keep the answer they were compared with."""
+    if models.model is None:
+        return
+    sheets = {}
+    for r in store.all():
+        if r["sheet_id"]:
+            sheets.setdefault(r["sheet_id"], []).append(r)
+    for sid, rows in sheets.items():
+        old = {int(r["sheet_position"]): r["scan_id"] for r in rows
+               if r["status"] == "pending" and models.get(r["ai_model_version"]) is None}
+        if not old:
+            continue
+        try:
+            meta, img = _sheet_meta(sid), cv2.imread(os.path.join(SHEETS, sid + ".png"))
+            layout, upright, cells = cut(img, meta["layout"])
+            if len(cells) != len(rows) or len(old) < len(rows) and not np.array_equal(upright, img):
+                continue                                    # other samples, or other numbers, than the ones already read
+            for c, m in zip(cells, _read_cells(cells)):
+                sid1 = old.get(c["position"])
+                if not sid1 or store.get(sid1)["status"] != "pending":
+                    continue
+                fields, marked = _answer_fields(sid1, c, m)
+                cv2.imwrite(os.path.join(IMAGES, sid1 + ".png"), c["image"])
+                cv2.imwrite(os.path.join(ANNOT, sid1 + ".png"), marked)
+                store.update(sid1, sample_kind=c["kind"], **fields)
+                _evidence_jobs.put(sid1)
+            cv2.imwrite(os.path.join(SHEETS, sid + ".png"), upright)
+            _save_sheet_meta(sid, layout, cells, meta.get("file", ""), meta.get("source", ""))
+        except Exception as e:                              # the earlier answers stay
+            print(f"[reread] {sid}: {e}")
 
 
 def watch_inbox():
     """Scanner drop folder. Waits until a file stops growing, then ingests it."""
+    reread_unread()
     sizes = {}
     while True:
         try:
@@ -386,7 +525,7 @@ def watch_inbox():
                 s = os.path.getsize(p)
                 if sizes.get(p) == s and s > 0:
                     try:
-                        ingest_any(p)
+                        ingest_any(p, source="scanner")
                         os.remove(p)
                     except Exception as e:                     # keep the file, report
                         print(f"[inbox] failed {fn}: {e}")
@@ -418,7 +557,7 @@ def public(r: dict) -> dict:
         "operator", "human_detected", "human_label", "human_at", "human_result", "human_edited",
         "human_first_label", "human_rare", "human_reason", "human_issue", "notes",
         "auto_match", "verdict", "final_label", "final_result", "reviewed_at")})
-    out["antibodies"] = [x.split("-") for x in r.get("human_antibodies", "").split(";") if x]
+    out["antibodies"] = split_abs(r.get("human_antibodies"))
     out["human_first_text"] = text(r.get("human_first_label", ""))
     out["final_text"] = r.get("final_result") or text(r.get("final_label", ""))
     if st in ("answered", "done"):
@@ -427,6 +566,10 @@ def public(r: dict) -> dict:
         out["ai_top3"] = json.loads(r["ai_top3"] or "{}")
         out["ai_band"] = json.loads(r["ai_band"] or "null")
         out["ai_reasons"] = [x for x in r["ai_reasons"].split(" | ") if x]
+        mine, model = set(split_abs(r["human_antibodies"])), set(split_abs(r["ai_antibodies"]))
+        out["shared"] = [ab_text(h, l) for h, l in canonical(mine & model)] if r["auto_match"] == "no" else []
+        out["has_evidence"] = r["ai_source"] == "model" and os.path.exists(_crop_file(r["scan_id"]))
+        out["final_antibodies"] = r["final_antibodies"]
         out["annotated"] = f"/annotated/{r['scan_id']}.png?v={quote(r.get('scanned_at', ''))}"
     return out
 
@@ -456,6 +599,18 @@ def annotated(fn):
     return send_from_directory(ANNOT, fn)
 
 
+@app.get("/api/scan/<scan_id>/evidence")
+def scan_evidence(scan_id):
+    """What the networks saw and what their answer depends on - only after the person has answered."""
+    r = store.get(scan_id)
+    if not r:
+        abort(404)
+    if r["status"] not in ("answered", "done"):
+        abort(403)
+    d = evidence_for(r)
+    return jsonify(d) if d else (jsonify(error="No evidence is available for this scan."), 404)
+
+
 @app.get("/api/labels")
 def labels():
     return jsonify(LABEL_TEXT)
@@ -465,11 +620,13 @@ def labels():
 def queue():
     rows = store.all()
     me = (request.args.get("me") or "").strip().lower()
+    size = Counter(r["sheet_id"] for r in rows if r.get("sheet_id"))    # samples on each sheet
     pending = []
     for r in sorted((r for r in rows if r["status"] in BLIND),          # first readings first
                     key=lambda r: BLIND.index(r["status"])):
         p = public(r)
         p["mine"] = False
+        p["sheet_size"] = size.get(r.get("sheet_id"), 0)
         pending.append(p)
     return jsonify(pending=pending, total=len(rows), model=bool(models.model),
                    model_version=models.active,
@@ -498,12 +655,48 @@ def upload():
         tmp = os.path.join(tmpdir, os.path.basename(f.filename))
         f.save(tmp)
         try:
-            out += [public(r) for r in ingest_any(tmp, request.form.get("sample_id", ""), mode)]
+            out += [public(r) for r in ingest_any(tmp, request.form.get("sample_id", ""), mode, "upload")]
         except ValueError as e:
             return jsonify(error=f"{f.filename}: {e}"), 400
         finally:
             os.remove(tmp)
     return jsonify(out)
+
+
+@app.post("/api/capture")
+def capture():
+    """A photo taken with the station's camera: cut by the position of its gels, read, and queued like any
+    other sheet. Every photo is kept (storage/originals/), so that it can teach the model once the reader has
+    given the final diagnoses. If the gels are not found nothing is queued and the reader takes it again;
+    that photo is kept too (storage/photos_not_read/)."""
+    photo = request.files.get("photo")
+    img = cv2.imdecode(np.frombuffer(photo.read(), np.uint8), cv2.IMREAD_COLOR) if photo else None
+    if img is None:
+        return jsonify(error="The camera sent no picture. Try again."), 400
+    # "photo_<time>" says nothing to a person -> the sheet is called Sheet-1, Sheet-2 ... unless it was named
+    stamp = f"photo_{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
+    tmpdir = os.path.join(STORAGE, "_upload")
+    os.makedirs(tmpdir, exist_ok=True)
+    tmp = os.path.join(tmpdir, stamp + ".png")
+    cv2.imwrite(tmp, img)
+    name = (request.form.get("name") or "").strip()
+    try:
+        rows = ingest_sheet(tmp, sheet_id=next_sheet_id(name + ".", chosen=True) if clean_name(name + ".") else "", source="camera")
+    except SheetNotFound:
+        shutil.copy2(tmp, os.path.join(NOT_READ, stamp + ".png"))
+        return jsonify(error="The nine gels were not found in this photo. Check that the whole sheet is in the picture, "
+                             "lies flat and is in focus, then take it again."), 422
+    finally:
+        os.remove(tmp)
+    sheet_id = rows[0]["sheet_id"]
+    quads = np.float32(_sheet_meta(sheet_id)["quads"])
+    return jsonify(sheet_id=sheet_id, samples=[public(r) for r in rows],
+                   # said at once, while the sheet is still under the camera
+                   sure=not any("alignment" in r["ai_unsure"] for r in rows),
+                   small=bool(np.linalg.norm(quads[:, 1] - quads[:, 0], axis=1).mean() < SMALL_SAMPLE))
+
+
+SMALL_SAMPLE = 240       # px across one sample; below this faint bands start to get lost and more answers are "Unclear"
 
 
 @app.route("/api/settings", methods=["GET", "POST"])
@@ -515,6 +708,8 @@ def settings():
             s["input_mode"] = d["input_mode"]
         if d.get("layout") in LAYOUTS:
             s["layout"] = d["layout"]
+        if isinstance(d.get("camera"), str):
+            s["camera"] = d["camera"][:200]
         save_settings(s)
     return jsonify(**s, layouts=list(LAYOUTS))
 
@@ -558,12 +753,17 @@ def sheet_image(sheet_id):
 
 @app.get("/sheets/<sheet_id>/preview.png")
 def sheet_preview(sheet_id):
-    """The whole sheet with the cut lines and sample numbers."""
+    """The whole sheet with the cut lines and sample numbers, and the computer's marks on the
+    samples that were already read (never on the others)."""
     meta = _sheet_meta(sheet_id)
     img = cv2.imread(os.path.join(SHEETS, sheet_id + ".png"))
     if meta is None or img is None:
         abort(404)
-    cells = [{"position": i + 1, "box": b} for i, b in enumerate(meta["boxes"])]
+    quads = meta.get("quads") or [None] * len(meta["boxes"])
+    cells = [{"position": i + 1, "box": b, "quad": q} for i, (b, q) in enumerate(zip(meta["boxes"], quads))]
+    for x in _sheet_rows(sheet_id):
+        if x["status"] in ("answered", "done") and x["ai_antibodies"]:
+            draw_marks(img, cells[int(x["sheet_position"]) - 1], json.loads(x["ai_band"] or "null"))
     hl = request.args.get("hl", type=int)
     out = os.path.join(SHEETS, f"_{sheet_id}_preview.png")
     cv2.imwrite(out, draw_split(img, cells, highlight=hl))
@@ -584,22 +784,21 @@ def sheet_resplit(sheet_id):
     if any(r["status"] != "pending" for r in rows):
         return jsonify(error="Samples on this sheet were already read - re-split is locked."), 409
     img = cv2.imread(os.path.join(SHEETS, sheet_id + ".png"))
+    try:
+        layout, img, cells = cut(img, layout)           # first the cut: if it fails, nothing is lost
+    except SheetNotFound as e:
+        return jsonify(error=str(e)), 409
     store.remove([r["scan_id"] for r in rows])
     for r in rows:
-        for folder in (IMAGES, ANNOT):
-            try:
-                os.remove(os.path.join(folder, r["scan_id"] + ".png"))
-            except OSError:
-                pass
-    new = _split_and_ingest(sheet_id, img, layout, meta.get("file", ""))
+        _drop_files(r)
+    cv2.imwrite(os.path.join(SHEETS, sheet_id + ".png"), img)
+    new = _store_cells(sheet_id, layout, cells, meta.get("file", ""), meta.get("source", ""))
     return jsonify(ok=True, samples=[public(r) for r in new])
 
 
 # --------------------------------------------------------------------------- #
 # readings: blind human reading -> comparison -> "was the computer correct?"
 # --------------------------------------------------------------------------- #
-HEAVY = {"G": "IgG", "A": "IgA", "M": "IgM"}
-LIGHT = {"K": "κ", "L": "λ"}
 ISSUES = {"blurry": "Blurry or cropped photo", "smear": "Smear or dark background",
           "weak": "Sample too weak", "other": "Other (see note)"}
 
@@ -652,14 +851,6 @@ def parse_answer(d):
     return out
 
 
-def ab_text(h, l):
-    if h == "-":
-        return f"{LIGHT[l]} only"
-    if l == "-":
-        return f"{HEAVY[h]}, no light chain"
-    return f"{HEAVY[h]} {LIGHT[l]}"
-
-
 def describe(a):
     """Readable result, e.g. "Positive · IgM λ + IgG κ · suspected IgD/IgE"."""
     if a["v"] == "neg":
@@ -672,8 +863,30 @@ def describe(a):
     return t + (" · suspected IgD/IgE" if a["rare"] else "")
 
 
-def _verdict(final, ai):
-    return "" if final in ("retake", "review") else ("correct" if final == ai else "incorrect")
+def same_answer(label, antibodies, r):
+    """Did the reader and the computer give the same answer? With several antibodies: all of them the same."""
+    if label != r["ai_label"]:
+        return "no"
+    if label == "biclonal" and r["ai_antibodies"]:          # an earlier engine only said "more than one"
+        return "yes" if set(antibodies) == set(split_abs(r["ai_antibodies"])) else "no"
+    return "yes"
+
+
+def parse_final(d, r):
+    """The final diagnosis chosen on the screen -> (label, antibodies, text).
+    "ab:G-K;--L" names several antibodies; anything else is a label from the list."""
+    human, model = split_abs(r["human_antibodies"]), split_abs(r["ai_antibodies"])
+    final = d.get("final_label") or ("ab:" + join_abs(human) if len(human) > 1 else r["human_label"])
+    if final.startswith("ab:"):
+        abs_ = split_abs(final[3:])
+        if set(abs_) not in (set(human), set(model)) or len(abs_) < 2:
+            abort(400)
+        return "biclonal", abs_, r["human_result"] if set(abs_) == set(human) else "Positive · " + " + ".join(ab_text(*a) for a in abs_)
+    if final not in LABEL_TEXT:
+        abort(400)
+    if final == r["human_label"] and final != "biclonal":
+        return final, human, r["human_result"]
+    return final, [], r["computer_result"] if final == r["ai_label"] and final != "biclonal" else computer_text(final)
 
 
 def _need_name(d):
@@ -704,14 +917,14 @@ def human(scan_id):
                                                  "retake": "retake"}[a["v"]],
                   human_label=a["label"], human_result=a["text"], human_at=now(),
                   human_seconds=d.get("seconds", ""), human_rare="yes" if a["rare"] else "",
-                  human_antibodies=";".join(f"{h}-{l}" for h, l in a["antibodies"]),
+                  human_antibodies=join_abs(a["antibodies"]),
                   human_reason=a["why"], human_issue=a["issue"], notes=a["note"])
     if a["label"] == "retake":
         # not usable: repeat test. Not compared, model answer not shown, not used for training
         r = store.update(scan_id, **common, auto_match="", final_label="retake",
                          final_result=a["text"], reviewed_at=now(), status="retake")
         return jsonify(public(r))
-    r = store.update(scan_id, **common, auto_match="yes" if a["label"] == r["ai_label"] else "no",
+    r = store.update(scan_id, **common, auto_match=same_answer(a["label"], a["antibodies"], r),
                      status="answered")
     return jsonify(public(r))
 
@@ -731,11 +944,11 @@ def edit_human(scan_id):
     r = store.update(scan_id, human_detected={"neg": "no", "pos": "yes", "unc": "unclear"}[a["v"]],
                      human_label=a["label"], human_result=a["text"], human_first_label=first,
                      human_edited="yes" if edited else "", human_rare="yes" if a["rare"] else "",
-                     human_antibodies=";".join(f"{h}-{l}" for h, l in a["antibodies"]),
+                     human_antibodies=join_abs(a["antibodies"]),
                      human_reason=a["why"], human_issue="", notes=a["note"] or r["notes"],
-                     auto_match="yes" if a["label"] == r["ai_label"] else "no",
+                     auto_match=same_answer(a["label"], a["antibodies"], r),
                      status="answered",
-                     final_label="", final_result="", verdict="", reviewed_at="")
+                     final_label="", final_antibodies="", final_result="", verdict="", reviewed_at="")
     return jsonify(public(r))
 
 
@@ -750,12 +963,8 @@ def verdict(scan_id):
     v = d.get("verdict")
     if v not in ("correct", "incorrect", "inconclusive"):
         raise BadAnswer("Choose Correct, Incorrect or Inconclusive.")
-    final = d.get("final_label") or r["human_label"]
-    if final not in LABEL_TEXT:
-        abort(400)
-    final_text = (r["human_result"] if final == r["human_label"]
-                  else r["computer_result"] if final == r["ai_label"] else computer_text(final))
-    r = store.update(scan_id, verdict=v, final_label=final, final_result=final_text,
+    final, abs_, final_text = parse_final(d, r)
+    r = store.update(scan_id, verdict=v, final_label=final, final_antibodies=join_abs(abs_), final_result=final_text,
                      notes=d.get("notes", r["notes"]), reviewed_at=now(), status="done")
     models.maybe_autotrain()            # semi-automatic: trains a candidate, never activates it
     return jsonify(public(r))
@@ -770,7 +979,7 @@ def reopen(scan_id):
     if r["status"] != "retake":
         return jsonify(error="Only a scan marked for retake can be returned."), 409
     clear = [k for k in r if k.startswith("human_")] + [
-        "operator", "auto_match", "verdict", "final_label", "final_result", "notes", "reviewed_at"]
+        "operator", "auto_match", "verdict", "final_label", "final_antibodies", "final_result", "notes", "reviewed_at"]
     store.update(scan_id, **{k: "" for k in clear}, status="pending")
     return jsonify(public(store.get(scan_id)))
 
@@ -779,7 +988,8 @@ def reopen(scan_id):
 # deleting data (one scan, or everything). Models are kept.
 # --------------------------------------------------------------------------- #
 def _drop_files(r):
-    for folder, fn in ((IMAGES, r["scan_id"] + ".png"), (ANNOT, r["scan_id"] + ".png")):
+    for folder, fn in ((IMAGES, r["scan_id"] + ".png"), (ANNOT, r["scan_id"] + ".png"),
+                       (CROPS, r["scan_id"] + ".png"), (EVIDENCE, r["scan_id"] + ".json")):
         try:
             os.remove(os.path.join(folder, fn))
         except OSError:
@@ -815,7 +1025,7 @@ def delete_all():
     if d.get("confirm") != "DELETE":
         return jsonify(error='Type DELETE to confirm.'), 400
     store.remove([r["scan_id"] for r in store.all()])
-    for folder in (IMAGES, ANNOT, ORIG, SHEETS):
+    for folder in (IMAGES, ANNOT, ORIG, SHEETS, CROPS, EVIDENCE, NOT_READ):
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder, exist_ok=True)
     for fn in ("_report.csv",):
@@ -939,7 +1149,7 @@ def report_rows():
             # blinding also holds in the file: no computer answer before the human read it
             "Computer result": "Hidden until read" if not read
                                else "Not shown (repeat test)" if st == "retake"
-                               else computer_text(r["ai_label"]),
+                               else computer_answer(r["ai_label"], split_abs(r["ai_antibodies"]), r["ai_unsure"]),
             "Computer correct?": VERDICT_TEXT.get(r["verdict"], ""),
             "Final result": r["final_result"] if st in ("done", "retake") else "",
             "Notes": r["notes"],

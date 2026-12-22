@@ -1,0 +1,14 @@
+condition,both_v2
+clean,1.0
+jpeg q12,0.9986111111111111
+low resolution,0.9986111111111111
+vertical motion blur,0.9986111111111111
+correlated noise,0.9972222222222222
+faded stain,0.9972222222222222
+overstained,0.9986111111111111
+smile,0.9958333333333333
+tilt 3°,1.0
+other stain colour,0.9986111111111111
+hard shadow,0.9986111111111111
+misplaced crop,1.0
+MEAN (degraded),0.9983585858585861

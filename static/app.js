@@ -27,7 +27,7 @@ const HEAVY = { G: "IgG", A: "IgA", M: "IgM" }, LIGHT = { K: "κ", L: "λ" };
 const STATUS = {
   pending: ["wait", "Open"], answered: ["mid", "To confirm"], done: ["yes", "Done"], retake: ["retake", "Retake"],
 };
-const LOW_CONF = 0.7;      // below this the answer is flagged "low confidence" (cross-validation on the training photos: right 98.7-99.9% above 0.7, 76-96% below)
+const LOW_CONF = 0.7;      // answers of the earlier engine only (the networks say "Unclear" by themselves): below this the answer is flagged "low confidence" (cross-validation on the training photos: right 98.7-99.9% above 0.7, 76-96% below)
 
 /* ---------------- helpers ---------------- */
 async function api(url, opts = {}) {
@@ -44,9 +44,9 @@ async function send(url, body) {          // POST that returns {ok, data} and sh
   if (!r.ok) toast(d.error || `Error ${r.status}`);
   return r.ok ? d : null;
 }
-function toast(msg) {
+function toast(msg, ms = 3200) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), 3200);
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms);
 }
 const labelText = (l) => LABELS[l] || l || "—";
 const pct = (v) => (v === null || v === undefined || v === "") ? "–" : Math.round(v * 100) + "%";
@@ -127,6 +127,7 @@ $("#logoutBtn").onclick = async () => {
 
 /* ---------------- tabs ---------------- */
 $$(".tab").forEach((b) => b.addEventListener("click", () => {
+  closeChoose();
   $$(".tab").forEach((x) => x.classList.toggle("active", x === b));
   ["read", "history", "model"].forEach((v) => $("#view-" + v).classList.toggle("hidden", b.dataset.view !== v));
   if (b.dataset.view === "history") loadHistory();
@@ -176,13 +177,13 @@ function renderQueue() {
   const card = (g) => {
     const open = new Set(g.items.map((s) => +s.sheet_position));
     const here = current && current.sheet_id === g.key;
-    const n = Math.max(9, ...open);
+    const n = g.items[0].sheet_size || Math.max(9, ...open);
     const order = n === 9 ? [7, 8, 9, 4, 5, 6, 1, 2, 3] : Array.from({ length: n }, (_, i) => i + 1);
     const first = [...g.items].sort((a, b) => a.sheet_position - b.sheet_position)[0];
     const mini = order.map((p) => `<i class="${here && +current.sheet_position === p ? "now" : open.has(p) ? "open" : "read"}"></i>`).join("");
     return `<li class="q-card${here ? " active" : ""}" data-id="${esc(here ? current.scan_id : first.scan_id)}" title="Open this sheet">
       <span class="q-mini" style="grid-template-columns:repeat(${n === 9 ? 3 : Math.min(n, 5)},1fr)">${mini}</span>
-      <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${g.items.length} of ${n} left</small></span>
+      <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${n === 1 ? "1 sample" : `${g.items.length} of ${n} left`}</small></span>
       <button class="q-view" data-sheet="${esc(g.key)}" title="View the whole sheet" aria-label="View the whole sheet">▦</button></li>`;
   };
   // the sheet on screen is the map above; the list holds the other sheets
@@ -364,17 +365,23 @@ function setReveal(s) {
   const band = $("#band");
   document.querySelectorAll(".band.extra").forEach((e) => e.remove());   // marks of a previous scan
   $("#bandToggle").parentElement.classList.toggle("hidden", !b);
+  const all = b ? [b, ...(b.more || [])] : [];
   const place = (el, x) => {
+    // the name goes under the box when another marked band sits right above it
+    el.classList.toggle("under", all.some((o) => o !== x && Math.abs(o.x0 - x.x0) < .02 && o.y0 < x.y0 && x.y0 - o.y1 < .08));
     el.style.left = x.x0 * 100 + "%"; el.style.width = (x.x1 - x.x0) * 100 + "%";
     el.style.top = x.y0 * 100 + "%"; el.style.height = (x.y1 - x.y0) * 100 + "%";
   };
   if (b && $("#bandToggle").checked && !$("#annotToggle").checked) {
     place(band, b);
     band.classList.toggle("hidden", false);
+    band.classList.toggle("lane", b.name !== undefined);          // the networks mark the lane itself
+    band.firstElementChild.textContent = b.name === undefined ? "Model marking" : b.name;
     (b.more || []).forEach((x) => {          // "More than one antibody": one mark per band height
       const el = band.cloneNode(false);
       el.removeAttribute("id"); el.classList.add("extra");
       place(el, x); band.parentElement.appendChild(el);
+      el.innerHTML = x.name === "" ? "" : `<span>${esc(x.name || "Model marking")}</span>`;
     });
   } else band.classList.toggle("hidden", true);
 }
@@ -412,7 +419,7 @@ function startForm(m, prefill) {
   if (m === "edit") setTimeout(fit, 0);
 }
 
-// Negative is saved at once; Positive / Unclear / retake open the details window
+// Negative is saved at once; Positive / Unclear / retake open the details panel on the right
 function pickV(v) {
   if (mode === "result" || (v === "retake" && mode === "edit")) return;
   if (mode !== "edit" && !requireOperator()) return;
@@ -424,10 +431,64 @@ function pickV(v) {
                                   retake: "What is wrong with the photo or sample?" }[v];
   $("#chooseDlg").classList.toggle("hidden", false);
   renderForm();
+  makeRoom();
+  placeChoose();
 }
-function closeChoose() { $("#chooseDlg").classList.toggle("hidden", true); }
+function closeChoose() { $("#chooseDlg").classList.toggle("hidden", true); makeRoom(); }
 $("#chooseClose").onclick = closeChoose;
-$("#chooseDlg").addEventListener("click", (e) => { if (e.target.id === "chooseDlg") closeChoose(); });
+
+/* The panel opens on the right and the gel moves aside for it, so that it never covers the picture; the gel can
+   still be zoomed and dragged meanwhile. The panel itself can be dragged by its title and stays where it was put
+   for the next samples too. Double-click on the title = back to the right. */
+const choosePos = { x: 0, y: 0 };
+const chooseMoved = () => !!(choosePos.x || choosePos.y);
+function makeRoom() {
+  const on = !$("#chooseDlg").classList.contains("hidden") && !chooseMoved();
+  if (document.body.classList.contains("choosing") === on) return;
+  const fitted = Math.abs(V.s - V.fit) < 1e-6, w = viewer.clientWidth;
+  document.body.classList.toggle("choosing", on);
+  if (fitted) fit();
+  else { V.x += (viewer.clientWidth - w) / 2; applyT(); }              // zoomed in: the same spot stays in the middle
+}
+function placeChoose() {
+  const box = $("#chooseDlg .dialog"), edge = 8;
+  if ($("#chooseDlg").classList.contains("hidden")) return;
+  $("#chooseDlg").style.setProperty("--top", `${Math.round($(".stage").getBoundingClientRect().top)}px`);
+  // offsetLeft/Top = its place on the right, before the move; it never leaves the screen
+  const keep = (v, start, size, room) => Math.max(Math.min(edge - start, 0), Math.min(v, Math.max(room - edge - size - start, 0)));
+  const x = keep(choosePos.x, box.offsetLeft, box.offsetWidth, innerWidth);
+  const y = keep(choosePos.y, box.offsetTop, box.offsetHeight, innerHeight);
+  box.style.translate = `${x}px ${y}px`;
+  $("#chooseDlg").classList.toggle("moved", chooseMoved());
+  return { x, y };
+}
+{
+  const bar = $("#formTitle");
+  let from = null;
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    const at = placeChoose();
+    from = { x: e.clientX - at.x, y: e.clientY - at.y };
+    bar.setPointerCapture(e.pointerId);
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!from) return;
+    choosePos.x = e.clientX - from.x; choosePos.y = e.clientY - from.y;
+    placeChoose();
+  });
+  const drop = () => {
+    if (!from) return;
+    from = null;
+    Object.assign(choosePos, placeChoose());
+    if (Math.hypot(choosePos.x, choosePos.y) < 40) choosePos.x = choosePos.y = 0;      // hardly moved: stays on the right
+    placeChoose(); makeRoom();
+  };
+  bar.addEventListener("pointerup", drop);
+  bar.addEventListener("pointercancel", drop);
+  bar.addEventListener("dblclick", () => { choosePos.x = choosePos.y = 0; placeChoose(); makeRoom(); });
+  new ResizeObserver(placeChoose).observe($("#chooseDlg .dialog"));   // grows with a second antibody
+  addEventListener("resize", placeChoose);
+}
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { closeChoose(); $("#lightbox").classList.toggle("hidden", true); }
 });
@@ -477,7 +538,7 @@ function renderForm() {
   const abs = allAbs();
   if (abs.length && abs.every(([h]) => h === "-") && !A.rare)
     tips.push("Light chain only: consider IgD and IgE testing, according to the lab procedure.");
-  if (abs.length > 1) tips.push("The model gives a single type — it can only match one of these antibodies.");
+  if (abs.length > 1) tips.push("Counts as agreement only if the computer finds exactly the same antibodies.");
   $("#posTip").innerHTML = tips.join("<br>");
   $("#posTip").classList.toggle("hidden", !tips.length);
   // unclear
@@ -560,13 +621,17 @@ function showResult(s) {
   hide(".vs", !hasModel);
   $(".compare").classList.toggle("one", !hasModel);
 
-  // match badge
+  // same answer = green, different = red, the computer is not sure = orange (frame of its card + badge)
+  const agree = st === "retake" || !hasModel ? "" : s.ai_label === "review" ? "unsure" : s.auto_match === "yes" ? "same" : "differ";
+  $("#modelCard").className = `side ai ${agree}`;
   const mb = $("#matchBadge");
-  if (st === "retake") { mb.className = "match-badge partial"; mb.textContent = "📷 Repeat test — not compared"; }
-  else if (s.auto_match === "yes") { mb.className = "match-badge yes"; mb.textContent = "✓ Full agreement"; }
-  else if (s.human_label && s.ai_label && !["negative", "review"].includes(s.human_label)
-           && !["negative", "review"].includes(s.ai_label)) { mb.className = "match-badge partial"; mb.textContent = "≈ Both positive, different type"; }
-  else { mb.className = "match-badge no"; mb.textContent = "✗ No agreement"; }
+  const bothPos = ![s.human_label, s.ai_label].some((l) => !l || l === "negative" || l === "review");
+  mb.className = "match-badge " + ({ same: "yes", differ: "no" }[agree] || "partial");
+  mb.textContent = !agree ? "📷 Repeat test — not compared"
+    : agree === "unsure" ? (s.human_label === "review" ? "? You and the computer are both unsure" : "? The computer is not sure")
+    : agree === "same" ? "✓ Full agreement"
+    : (s.shared || []).length ? `✗ Only partly the same: ${s.shared.join(", ")}`
+    : bothPos ? "✗ Both positive, different type" : "✗ No agreement";
 
   // reader details
   $("#humanMeta").innerHTML = `
@@ -581,12 +646,13 @@ function showResult(s) {
   $("#modelCard").classList.toggle("hidden", !hasModel);
   if (hasModel) {
     const conf = parseFloat(s.ai_confidence) || 0;
-    $("#modelRes").textContent = modelText(s.ai_label);
+    const nets = !!s.has_evidence;
+    $("#modelRes").textContent = nets ? s.computer_result : modelText(s.ai_label);
     $("#confFill").style.width = "0";
     requestAnimationFrame(() => setTimeout(() => $("#confFill").style.width = Math.round(conf * 100) + "%", 30));
     const top = Object.entries(s.ai_top3 || {}).sort((a, b) => b[1] - a[1]);   // JSON keys arrive sorted by name
     const second = top.find(([k]) => k !== s.ai_label);
-    $("#modelConf").innerHTML = s.ai_label === "review"
+    $("#modelConf").innerHTML = nets ? netsConfidence(s, conf) : s.ai_label === "review"
       ? `<span class="low">Not sure enough to answer.</span> Most likely: ${top.slice(0, 2).map(([k, v]) => `${esc(labelText(k))} (${pct(v)})`).join(", ")}`
       : conf < LOW_CONF
       ? `<span class="low">Low confidence, ${pct(conf)}.</span>${second ? ` Second option: ${esc(labelText(second[0]))} (${pct(second[1])})` : ""}`
@@ -603,15 +669,23 @@ function showResult(s) {
   const sel = $("#finalLabel");
   const opts = { ...LABELS };
   delete opts.retake;
-  sel.innerHTML = Object.keys(opts).map((k) => `<option value="${k}">${esc(k === s.human_label ? s.human_result : modelText(k))}</option>`).join("");
-  sel.value = s.final_label || s.human_label;
+  // several antibodies are named one by one: "ab:G-K;--L" = the reader's list or the computer's list
+  const named = [];
+  if ((s.antibodies || []).length > 1) named.push([abKey(s.antibodies), s.human_result]);
+  if (s.ai_label === "biclonal" && s.ai_antibodies && !named.some(([k]) => sameList(k, s.ai_antibodies))) named.push(["ab:" + s.ai_antibodies, s.computer_result]);
+  sel.innerHTML = named.map(([k, t]) => `<option value="${esc(k)}">${esc(t)}</option>`).join("")
+    + Object.keys(opts).map((k) => `<option value="${k}">${esc(k === "biclonal" ? (named.length ? "Positive · Another combination" : modelText(k)) : k === s.human_label ? s.human_result : modelText(k))}</option>`).join("");
+  sel.value = !s.final_label ? humanFinal(s) : s.final_label === "biclonal" && s.final_antibodies
+    ? (named.find(([k]) => sameList(k, s.final_antibodies)) || ["biclonal"])[0] : s.final_label;
   $("#notes").value = s.notes || "";
   verdictSel = s.verdict || (s.auto_match === "yes" ? "correct" : null);
   markVerdict();
   $("#saveVerdict").textContent = st === "done" ? "Save changes" : "Save and go to next scan";
 
   // model details
-  hide("#whyModel", !hasModel);
+  hide("#whyModel", !hasModel || s.has_evidence);
+  hide("#annotWrap", !!s.has_evidence);
+  openEvidence(s);
   if (hasModel) {
     const top = Object.entries(s.ai_top3 || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(labelText(k))} ${pct(v)}`).join(" · ");
     $("#aiMeta").innerHTML = `
@@ -622,6 +696,87 @@ function showResult(s) {
   }
 }
 
+const abKey = (list) => "ab:" + list.map(([h, l]) => `${h}-${l}`).join(";");
+const sameList = (a, b) => { const f = (x) => x.replace("ab:", "").split(";").sort().join(";"); return f(a) === f(b); };
+const humanFinal = (s) => (s.antibodies || []).length > 1 ? abKey(s.antibodies) : s.human_label;
+function computerFinal(s) {            // the option that holds the computer's answer
+  if (s.ai_label !== "biclonal" || !s.ai_antibodies) return s.ai_label;
+  const mine = (s.antibodies || []).length > 1 ? abKey(s.antibodies) : "";
+  return mine && sameList(mine, s.ai_antibodies) ? mine : "ab:" + s.ai_antibodies;
+}
+/* how sure the networks are, in words */
+function netsConfidence(s, conf) {
+  const [yes, all] = (s.ai_votes || "").split("/").map(Number);
+  const votes = all ? ` · ${yes === all ? "all" : `${yes} of`} ${all} networks agree` : "";
+  if (s.ai_unsure === "not an IFE sample") return `<span class="low">No answer: this does not look like an IFE sample.</span>`;
+  if (s.ai_label !== "review") return `Confidence ${pct(conf)}${votes}`;
+  const guess = (s.ai_antibodies || "").split(";").filter(Boolean).map((x) => abText(x[0], x[2])).join(" + ") || "Negative";
+  return `<span class="low">Not sure enough to answer (${pct(conf)}).</span> Closest: ${esc(guess)}`;
+}
+
+/* ---------------- evidence: what the networks saw ---------------- */
+let EV = null, evK = 0;
+function openEvidence(s) {
+  const box = $("#evBox");
+  EV = null;
+  box.classList.toggle("hidden", !s.has_evidence);
+  if (!s.has_evidence) return;
+  // opens by itself when there is something to look into; stays out of the way when both agree
+  const look = s.auto_match === "no" || s.ai_label === "review";
+  $("#evHint").textContent = look ? "" : "the evidence behind the computer's answer";
+  $("#evWhy").innerHTML = (s.ai_reasons || []).map((t) => `<li>${esc(t)}</li>`).join("");
+  $("#evGrid").classList.add("hidden");
+  $("#evFoot").textContent = "";
+  box.open = look;
+  if (look) loadEvidence();
+}
+$("#evBox").addEventListener("toggle", () => { if ($("#evBox").open && !EV) loadEvidence(); });
+async function loadEvidence() {
+  const id = current && current.scan_id;
+  if (!id || loadEvidence.busy === id) return;
+  loadEvidence.busy = id;
+  $("#evFoot").textContent = "Working out the evidence…";
+  try {
+    const r = await fetch(`/api/scan/${id}/evidence`);
+    if (r.status === 401) return showWelcome();
+    const d = await r.json().catch(() => ({}));
+    if (!current || current.scan_id !== id || mode !== "result") return;
+    if (!r.ok) { $("#evFoot").textContent = d.error || "The evidence could not be worked out."; return; }
+    EV = d;
+    evK = d.scores.indexOf(Math.max(...d.scores));
+    $("#evWhy").innerHTML = d.why.map((t) => `<li>${esc(t)}</li>`).join("");
+    $("#evFoot").textContent = `Model ${current.ai_model_version} · average of ${d.networks} networks. This shows what the model used, not whether it is right.`;
+    $("#evGrid").classList.remove("hidden");
+    drawEvidence();
+  } catch (e) { $("#evFoot").textContent = "The evidence could not be loaded."; }
+  finally { if (loadEvidence.busy === id) loadEvidence.busy = null; }
+}
+function drawEvidence() {
+  const d = EV, k = evK, W = d.w, H = d.h, top = 20, f2 = (v) => v.toFixed(2);
+  $("#evBars").innerHTML = d.names.map((n, i) => `<button class="ev-bar" aria-pressed="${i === k}" data-k="${i}"
+      title="${esc(n)}: ${f2(d.scores[i])}. Single networks: ${f2(d.low[i])} to ${f2(d.high[i])}">
+      <span>${esc(n)}</span><span class="ev-track"><i class="${d.scores[i] >= d.cut ? "on" : ""}" style="width:${d.scores[i] * 100}%"></i>
+      <u style="left:${d.low[i] * 100}%;width:${(d.high[i] - d.low[i]) * 100}%"></u><em style="left:${d.cut * 100}%"></em></span><b>${f2(d.scores[i])}</b></button>`).join("");
+  $$("#evBars button").forEach((b) => b.onclick = () => { evK = +b.dataset.k; drawEvidence(); $(`#evBars [data-k="${evK}"]`).focus(); });
+  const svg = (label, body) => `<svg class="ev-plot" viewBox="0 0 ${W} ${H + top}" role="img" aria-label="${esc(label)}">${body}</svg>`;
+  // score by height, one column per antibody
+  const n = d.by_height[0].length, cw = W / 8, rh = H / n;
+  $("#evRows").innerHTML = svg("Score of each antibody by height", d.names.map((name, i) =>
+    `<text x="${i * cw + cw / 2}" y="13" text-anchor="middle" class="${i === k ? "on" : ""}">${esc(name.replace("Ig", "").replace(" only", "").replace(" ", ""))}</text>
+     <rect x="${i * cw + 1}" y="${top}" width="${cw - 2}" height="${H}" class="ev-col"/>`
+    + d.by_height[i].map((v, r) => v < .02 ? "" : `<rect x="${i * cw + 1}" y="${top + r * rh}" width="${cw - 2}" height="${rh + .3}" class="ev-hit" fill-opacity="${v}"><title>${esc(name)} at this height: ${f2(v)}</title></rect>`).join("")).join(""));
+  // what the chosen antibody depends on, over the very picture the networks received
+  const m = d.maps[k], want = d.expected[k];
+  $("#evMapTitle").textContent = m ? `What ${d.names[k]} depends on` : "What the networks received";
+  $("#evMapText").textContent = m ? "Each small piece was smoothed away in turn. Orange: the score falls without it."
+    : `${d.names[k]} scores only ${f2(d.scores[k])}, so there is nothing to map.`;
+  $("#evMap").innerHTML = svg($("#evMapTitle").textContent,
+    d.lanes.map((l) => `<text x="${l.x}" y="13" text-anchor="middle" class="${m && want.includes(l.name) ? "on" : ""}">${l.name}</text>`).join("")
+    + `<image href="${d.image}" x="0" y="${top}" width="${W}" height="${H}" preserveAspectRatio="none"${m ? ' class="grey"' : ""}/>`
+    + (m ? d.centres.map((c, i) => d.cols.map(([a, b, name], j) => m.loss[i][j] < .03 ? "" : `<rect x="${a}" y="${top + c - d.step / 2}" width="${b - a}" height="${d.step}"
+        class="ev-need" fill-opacity="${(m.loss[i][j] * .85).toFixed(3)}"><title>${name === "gap" ? "Gap between lanes" : "Lane " + name}: ${esc(d.names[k])} goes from ${f2(d.scores[k])} to ${f2(m.without[i][j])} without this piece</title></rect>`).join("")).join("") : ""));
+}
+
 let verdictSel = null;
 function markVerdict() {
   $$(".pill").forEach((p) => p.classList.toggle("sel", p.dataset.verdict === verdictSel));
@@ -629,8 +784,8 @@ function markVerdict() {
 }
 $$(".pill").forEach((p) => p.onclick = () => {
   verdictSel = p.dataset.verdict;
-  if (verdictSel === "correct" && current && current.ai_label) $("#finalLabel").value = current.ai_label;
-  if (verdictSel === "incorrect" && current) $("#finalLabel").value = current.human_label;
+  if (verdictSel === "correct" && current && current.ai_label) $("#finalLabel").value = computerFinal(current);
+  if (verdictSel === "incorrect" && current) $("#finalLabel").value = humanFinal(current);
   markVerdict();
 });
 $("#saveVerdict").onclick = async () => {
@@ -755,6 +910,134 @@ $("#fileInput").onchange = (e) => { if (e.target.files.length) uploadFiles(e.tar
 ["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); $("#dropZone").classList.remove("over"); }));
 document.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
 
+/* ---------------- camera: a photo goes straight to the queue ---------------- */
+const cam = { stream: null, busy: false, turn: 0 };
+const camOpen = () => !$("#camDlg").classList.contains("hidden");
+const camSay = (t) => { $("#camMsg").textContent = t; $("#camMsg").classList.toggle("hidden", !t); };
+const camFail = (t) => { $("#camErr").textContent = t; $("#camErr").classList.toggle("hidden", !t); };
+const fixedCamera = (label) => /logitech|c920/i.test(label);         // the station's own camera, before a built-in one
+
+function stopCamera() {
+  cam.turn++;                                                        // an answer still on its way is ignored
+  if (cam.stream) cam.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  cam.stream = $("#camVideo").srcObject = null;
+  $("#camShoot").disabled = true;
+}
+function closeCamera() { if (cam.busy) return; stopCamera(); $("#camDlg").classList.add("hidden"); }
+
+const camList = async () => (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+const camStream = (id) => navigator.mediaDevices.getUserMedia({ audio: false,
+  video: { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 } } });
+
+async function startCamera(id) {
+  stopCamera();
+  const turn = cam.turn;
+  $("#camShot").classList.add("hidden");
+  camFail(""); camSay("Starting the camera…"); $("#camInfo").textContent = "";
+  let stream = null;
+  try {
+    if (!navigator.mediaDevices) throw new Error("no camera support");
+    const saved = (await api("/api/settings")).camera;
+    const pick = (list) => list.find((d) => saved && d.label === saved) || list.find((d) => fixedCamera(d.label)) || list[0];
+    let list = await camList();
+    if (!id && list.some((d) => d.label)) id = pick(list).deviceId;
+    stream = await camStream(id);
+    list = await camList();                                          // the names are known only after permission was given
+    const now = () => stream.getVideoTracks()[0].getSettings().deviceId;
+    if (!id && pick(list) && pick(list).deviceId !== now()) {
+      stream.getTracks().forEach((t) => t.stop());
+      stream = await camStream(pick(list).deviceId);
+    }
+    if (turn !== cam.turn || !camOpen()) { stream.getTracks().forEach((t) => t.stop()); return; }
+    cam.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    track.onended = () => { stopCamera(); camSay(""); camFail("The camera was disconnected. Connect it again."); };
+    $("#camSel").innerHTML = list.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || `Camera ${i + 1}`)}</option>`).join("");
+    $("#camSel").value = now();
+    const v = $("#camVideo");
+    v.srcObject = stream;
+    await v.play();
+    if (turn !== cam.turn) return;
+    camSay("");
+    $("#camInfo").textContent = `${v.videoWidth} × ${v.videoHeight}`
+      + (saved && track.label !== saved ? ` · "${saved}" is not connected, showing another camera`
+        : !list.some((d) => fixedCamera(d.label)) ? " · the Logitech camera is not connected" : "");
+    $("#camShoot").disabled = false;
+  } catch (e) {
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    if (turn !== cam.turn) return;
+    camSay("");
+    camFail({ NotAllowedError: "The camera is blocked. Allow Second Look in System Settings → Privacy & Security → Camera, then open this window again.",
+              NotFoundError: "No camera was found. Connect the camera to the computer.",
+              OverconstrainedError: "This camera is no longer connected. Connect it again.",
+              NotReadableError: "The camera is used by another program. Close it there and try again." }[e.name]
+            || "The camera could not be started. You can still upload a file.");
+  }
+}
+
+async function takePhoto() {
+  const v = $("#camVideo"), c = $("#camShot");
+  if (cam.busy || $("#camShoot").disabled || !v.videoWidth) return;
+  cam.busy = true;
+  $("#camShoot").disabled = $("#camSel").disabled = $("#camClose").disabled = true;
+  c.width = v.videoWidth; c.height = v.videoHeight;                  // the full picture of the camera, not the one on screen
+  c.getContext("2d").drawImage(v, 0, 0);
+  c.classList.remove("hidden");
+  camFail(""); camSay("Finding the gels, cutting and analysing…");
+  let res = null, error = "";
+  try {
+    const fd = new FormData();
+    fd.append("photo", await new Promise((ok) => c.toBlob(ok, "image/png")), "photo.png");
+    fd.append("name", $("#camName").value.trim());
+    const r = await fetch("/api/capture", { method: "POST", body: fd });
+    if (r.status === 401) { cam.busy = false; closeCamera(); showWelcome(); return; }
+    const body = await r.json().catch(() => ({}));
+    if (r.ok) res = body; else error = body.error || "The photo could not be read. Take it again.";
+  } catch { error = "The photo was not saved. Take it again."; }
+  finally {
+    cam.busy = false;
+    $("#camSel").disabled = $("#camClose").disabled = false;
+    camSay("");
+  }
+  if (!res) {                                                        // live picture again, ready for the next try
+    c.classList.add("hidden");
+    $("#camShoot").disabled = !cam.stream;
+    camFail(error);
+    return;
+  }
+  $("#camName").value = "";
+  closeCamera();
+  await refreshQueue();
+  await openScan(res.samples[0].scan_id);
+  toast(!res.sure ? `${nice(res.sheet_id)}: the samples were not located with certainty. Check "View sheet", or take the photo again`
+    : res.small ? `${nice(res.sheet_id)}: cut into ${res.samples.length} samples. The sheet is small in the picture; bring the camera closer for sharper bands`
+    : `${nice(res.sheet_id)}: photographed and cut into ${res.samples.length} samples`, res.sure && !res.small ? 3200 : 8000);
+}
+
+$$(".cam-open").forEach((b) => b.onclick = () => {
+  document.activeElement.blur();                                     // Space = take the photo, not this button again
+  $("#camDlg").classList.remove("hidden");
+  startCamera();
+});
+$("#camClose").onclick = closeCamera;
+$("#camShoot").onclick = takePhoto;
+$("#camSel").onchange = async (e) => {
+  const o = e.target.selectedOptions[0];
+  e.target.blur();
+  await post("/api/settings", { camera: o.textContent });            // remembered for the next time
+  startCamera(o.value);
+};
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener("devicechange", () => {
+  if (camOpen() && !cam.busy && !cam.stream) startCamera();          // plugged in while the window is open
+});
+// while the camera is open the keys belong to it, not to the reading behind it
+document.addEventListener("keydown", (e) => {
+  if (!camOpen()) return;
+  e.stopImmediatePropagation();
+  if (e.key === "Escape") closeCamera();
+  else if ((e.key === " " || e.key === "Enter") && !["SELECT", "BUTTON"].includes(e.target.tagName)
+           && !(e.key === " " && e.target.id === "camName")) { e.preventDefault(); takePhoto(); }
+}, true);
 
 /* ---------------- history ---------------- */
 let historyRows = [];
@@ -781,7 +1064,7 @@ function renderHistory() {
     const [cls, txt] = STATUS[r.status] || ["", r.status];
     const read = r.status !== "pending";
     const model = !read ? '<span class="muted">Hidden</span>' : r.status === "retake" ? '<span class="muted">Not shown</span>'
-      : `<bdi>${esc(modelText(r.ai_label))}</bdi> <span class="muted">${pct(r.ai_confidence)}</span>`;
+      : `<bdi>${esc(r.ai_antibodies || r.ai_unsure ? r.computer_result : modelText(r.ai_label))}</bdi> <span class="muted">${pct(r.ai_confidence)}</span>`;
     return `<tr data-id="${esc(r.scan_id)}" style="cursor:pointer">
       <td>${r.sheet_id ? `${esc(nice(r.sheet_id))} · <b>${esc(r.sheet_position)}</b>` : `<b>${esc(r.sample_id)}</b>`}<div class="muted small">${esc(r.scan_id)}</div></td>
       <td>${esc(r.scanned_at)}</td><td>${esc(r.operator || "—")}</td>
@@ -838,7 +1121,7 @@ async function loadModel() {
   const act = s.versions.find((v) => v.version === s.active) || {};
   $("#activeVer").textContent = s.active;
   $("#activeMeta").innerHTML = `${act.approved_by ? `Approved by <b>${esc(act.approved_by)}</b> · ${esc(act.approved_at)}<br>` : esc(act.trigger || "") + "<br>"}
-    ${act.n_base ? `${act.n_base} base examples` : ""}${act.n_lab ? ` + ${act.n_lab} lab gels` : ""}`;
+    ${act.n_base ? `Trained on ${act.n_base.toLocaleString("en")} samples` : ""}${act.n_lab ? ` + ${act.n_lab} lab gels` : ""}`;
 
   const c = s.counts;
   $("#newCount").textContent = c.new;
@@ -876,7 +1159,7 @@ function renderCandidate(cd, s) {
   if (!cd) return;
   $("#candVer").textContent = cd.version;
   $("#candMeta").innerHTML = `${esc(cd.trigger)} · created ${esc(cd.created_at)}<br>
-    Training data: ${cd.n_base} base examples + <b>${cd.n_lab}</b> lab gels (${cd.n_disagreements || 0} disagreements weighted ×3)`;
+    Shipped networks adapted to <b>${cd.n_lab}</b> lab gels (${cd.n_disagreements || 0} disagreements weighted ×3)`;
   const rec = cd.recommendation || {};
   $("#candRec").className = `banner ${rec.level || "warn"}`;
   $("#candRec").textContent = rec.text || "";
@@ -893,6 +1176,7 @@ function renderCandidate(cd, s) {
     <tr><td>Test set size</td><td>${o ? o.n : "–"}</td><td>${n.n}</td><td></td></tr>
     <tr><td>Accuracy (vs. final diagnosis)</td><td>${accTxt(o)}</td><td>${accTxt(n)}</td><td>${delta(o && o.accuracy, n.accuracy, true)}</td></tr>
     <tr><td>Missed monoclonal bands</td><td>${o ? o.missed_positive : "–"}</td><td>${n.missed_positive}</td><td>${delta(o && o.missed_positive, n.missed_positive, false)}</td></tr>
+    <tr><td>Left to the reader (Unclear)</td><td>${o ? o.unclear ?? "–" : "–"}</td><td>${n.unclear ?? "–"}</td><td>${delta(o && o.unclear, n.unclear, false)}</td></tr>
     <tr><td>False positive bands</td><td>${o ? o.false_positive : "–"}</td><td>${n.false_positive}</td><td>${delta(o && o.false_positive, n.false_positive, false)}</td></tr>`
     : `<tr><td colspan="4" class="muted">No gels in the fixed test set yet</td></tr>`;
   const classes = n ? Object.keys(n.per_class) : [];

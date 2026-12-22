@@ -1,0 +1,50 @@
+{
+ "source": "both_v2",
+ "refer_below": 0.5,
+ "max_residual_px": 6.0,
+ "min_marks": 12,
+ "oof": {
+  "gels": {
+   "exact": 0.9994444444444445,
+   "macro_f1": 0.999603296920506,
+   "micro_f1": 0.9996827411167513,
+   "mAP": 0.9999998642248871,
+   "sens_any": 1.0,
+   "spec_any": 1.0,
+   "errors": 2,
+   "n": 3600,
+   "referred": 0.006666666666666667,
+   "errors_not_referred": 0,
+   "accuracy_not_referred": 1.0,
+   "ci": [
+    0.9986111111111111,
+    1.0
+   ],
+   "counterfactuals": {
+    "transplant": 0.9988076311605724,
+    "erase": 1.0
+   }
+  },
+  "strips": {
+   "exact": 0.9675832127351665,
+   "macro_f1": 0.9387665036647224,
+   "micro_f1": 0.9420152091254753,
+   "mAP": 0.9764790151422589,
+   "sens_any": 0.9891089108910891,
+   "spec_any": 0.974642126789366,
+   "errors": 112,
+   "n": 3455,
+   "referred": 0.15947901591895802,
+   "errors_not_referred": 7,
+   "accuracy_not_referred": 0.9975895316804407,
+   "ci": [
+    0.9602993271047613,
+    0.9741605774470877
+   ],
+   "counterfactuals": {
+    "transplant": 0.9316831683168317,
+    "erase": 0.9742574257425742
+   }
+  }
+ }
+}

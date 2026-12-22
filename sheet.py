@@ -15,7 +15,9 @@ import cv2
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
+import model as engine
 from gel_analyzer import stain_map
+from ife import geometry as geo
 
 LAYOUTS = {"if9": (3, 3), "3x3": (3, 3), "1x9": (1, 9), "9x1": (9, 1), "2x5": (2, 5), "1x1": (1, 1)}
 
@@ -153,7 +155,7 @@ def draw_split(img_bgr: np.ndarray, cells, highlight: int | None = None) -> np.n
     t = max(2, int(min(out.shape[:2]) / 300))
     for c in cells:
         x0, y0, x1, y1 = c["box"]
-        col = (0, 90, 255) if c["position"] == highlight else (214, 95, 75)
+        col = (67, 35, 19) if c["position"] == highlight else (215, 80, 52)       # navy / blue of the logo
         cv2.rectangle(out, (x0, y0), (x1, y1), col, t + (2 if c["position"] == highlight else 0))
         s = max(0.8, (x1 - x0) / 220)
         cv2.putText(out, str(c["position"]), (x0 + 8, y0 + int(34 * s)), cv2.FONT_HERSHEY_SIMPLEX,
@@ -163,111 +165,77 @@ def draw_split(img_bgr: np.ndarray, cells, highlight: int | None = None) -> np.n
 
 # --------------------------------------------------------------------------- #
 # "9 IF" sheet PHOTO: 3 x 3 samples (lanes ELP G A M K L), numbered from the BOTTOM
-# row up: 7 8 9 / 4 5 6 / 1 2 3. The photo may be shifted, rotated (~2 deg), lit
-# unevenly; the sheet is found by aligning the photo to a reference sheet (ECC),
-# then each sample is cut between its corner marks (420 x 225 px).
+# row up: 7 8 9 / 4 5 6 / 1 2 3. The samples are found by the gels themselves, at any
+# picture size, spacing or orientation (ife/gels.py); the printed marks are a check.
 # --------------------------------------------------------------------------- #
-IF9_SIZE = (1800, 1350)                  # (width, height) of the reference photo
-IF9_W, IF9_H = 420, 225                  # one sample (gel area between the corner marks)
-IF9_HEADER = 24                          # = model.HEADER
-IF9_LANES_X = [(18, 63), (86, 131), (154, 198), (223, 265), (289, 334), (357, 402)]
-_IF9 = None
-
-
-def _if9_ref():
-    """Reference sheet: corner marks of the 9 samples + alignment templates (made from the training photos)."""
-    global _IF9
-    if _IF9 is None:
-        import os, sys
-        res = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-        z = np.load(os.path.join(res, "models", "if9_align.npz"))
-        canon = z["canon"].astype(np.float32)
-        t = {0.25: z["t25"].astype(np.float32), 0.5: z["t50"].astype(np.float32)}
-        m = {ds: _if9_mask(canon, t[ds].shape, ds) for ds in t}
-        _IF9 = (canon.reshape(9, 4, 2), t, m)
-    return _IF9
-
-
-def looks_like_if9(img_bgr: np.ndarray) -> bool:
-    """A landscape 4:3 photo, like the 9 IF sheet photos."""
-    h, w = img_bgr.shape[:2]
-    return abs((w / h) / (IF9_SIZE[0] / IF9_SIZE[1]) - 1) < 0.06
-
-
-def _if9_prep(img, ds):
-    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    g = cv2.resize(g, None, fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
-    g = cv2.GaussianBlur(g, (0, 0), 1.5)
-    hp = g - cv2.GaussianBlur(g, (0, 0), 32 * ds)       # remove lighting / vignette, keep print and bands
-    return (hp / (hp.std() + 1e-6)).astype(np.float32)
-
-
-def _if9_mask(canon, shape, ds):
-    """Only the printed sheet is matched, not the photo's dark frame (which does not move with the sheet)."""
-    x0, y0 = canon.min(0) - (60, 150)
-    x1, y1 = canon.max(0) + (60, 60)
-    m = np.zeros(shape, np.uint8)
-    m[int(y0 * ds):int(y1 * ds), int(x0 * ds):int(x1 * ds)] = 1
-    return m
-
-
-def find_if9(photo: np.ndarray):
-    """2x3 matrix: reference sheet -> photo (at reference size), and the match score (0..1)."""
-    _, T, MK = _if9_ref()
-    crit = lambda n: (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, n, 1e-6)
-    g = _if9_prep(photo, 0.25)
-    best = None
-    for dx in (0, -6, 6):
-        for dy in (0, -6, 6):
-            W0 = np.eye(2, 3, dtype=np.float32); W0[0, 2], W0[1, 2] = dx, dy
-            try:
-                cc, Wf = cv2.findTransformECC(T[0.25], g, W0, cv2.MOTION_AFFINE, crit(200), MK[0.25], 5)
-            except cv2.error:
-                continue
-            if best is None or cc > best[0]:
-                best = (cc, Wf)
-            if cc > 0.6:
-                break
-        if best and best[0] > 0.6:
-            break
-    if best is None:
-        raise ValueError("9 IF sheet not found in the photo")
-    Wm = best[1].copy(); Wm[:, 2] *= 2
-    try:
-        cc, Wm = cv2.findTransformECC(T[0.5], _if9_prep(photo, 0.5), Wm, cv2.MOTION_AFFINE, crit(100), MK[0.5], 5)
-    except cv2.error:
-        cc = best[0]
-    M = Wm.copy(); M[:, 2] *= 2
-    return M, float(cc)
-
-
 def with_letters(gel: np.ndarray) -> np.ndarray:
     """The gel area with a white strip on top naming the lanes (the sheet prints
     them only above the top row and below the bottom row)."""
-    strip = np.full((IF9_HEADER, gel.shape[1], 3), 255, np.uint8)
-    for (a, b), t in zip(IF9_LANES_X, ("ELP", "G", "A", "M", "K", "L")):
+    strip = np.full((engine.HEADER, gel.shape[1], 3), 255, np.uint8)
+    for cx, t in zip(geo.LANE_X * geo.CELL_W, ("ELP", "G", "A", "M", "K", "L")):
         (tw, _), _ = cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-        cv2.putText(strip, t, ((a + b - tw) // 2, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (70, 70, 70), 1, cv2.LINE_AA)
+        cv2.putText(strip, t, (int(cx - tw / 2), 17), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (70, 70, 70), 1, cv2.LINE_AA)
     return np.vstack([strip, gel])
 
 
-def split_if9(img_bgr: np.ndarray):
-    """Cut a 9 IF sheet photo. Returns cells in sample order 1..9: box on the original
-    photo, quad (4 corners on the original photo), image = gel area 420 x 225 with a
-    24 px strip of lane letters on top (the model skips the strip), and the match score."""
-    H, W = img_bgr.shape[:2]
-    fx, fy = W / IF9_SIZE[0], H / IF9_SIZE[1]
-    ref = cv2.resize(img_bgr, IF9_SIZE, interpolation=cv2.INTER_AREA) if (W, H) != IF9_SIZE else img_bgr
-    M, score = find_if9(ref)
-    canon = _if9_ref()[0]
-    dst = np.float32([[0, 0], [IF9_W, 0], [IF9_W, IF9_H], [0, IF9_H]])
-    rc = {1: (3, 1), 2: (3, 2), 3: (3, 3), 4: (2, 1), 5: (2, 2), 6: (2, 3), 7: (1, 1), 8: (1, 2), 9: (1, 3)}
+def split_if9(img_bgr: np.ndarray, H: np.ndarray, reliable: bool = True):
+    """Cut a 9 IF sheet that engine.find_gel() has located. Returns cells in sample order 1..9:
+    box and quad (4 corners) on the photo, image = what the reader sees, crop = what the model receives."""
+    h, w = img_bgr.shape[:2]
+    size = np.float32([[0, 0], [geo.CELL_W, 0], [geo.CELL_W, geo.CELL_H], [0, geo.CELL_H]])
     out = []
     for pos in range(1, 10):
-        q = cv2.transform(canon[pos - 1][None], M)[0]                     # corners on the reference-size photo
-        gel = cv2.warpPerspective(ref, cv2.getPerspectiveTransform(q, dst), (IF9_W, IF9_H), flags=cv2.INTER_AREA)
-        qo = q * (fx, fy)
-        box = (int(max(0, qo[:, 0].min())), int(max(0, qo[:, 1].min())), int(min(W, qo[:, 0].max())), int(min(H, qo[:, 1].max())))
-        out.append({"position": pos, "row": rc[pos][0], "col": rc[pos][1], "box": box,
-                    "quad": qo.round(1).tolist(), "image": with_letters(gel), "score": score})
+        q = cv2.perspectiveTransform(geo.cell_quad(pos)[None], geo.of_sample(H, pos))[0]
+        gel = cv2.warpPerspective(img_bgr, cv2.getPerspectiveTransform(np.float32(q), size), (geo.CELL_W, geo.CELL_H),
+                                  flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
+        box = (int(max(0, q[:, 0].min())), int(max(0, q[:, 1].min())), int(min(w, q[:, 0].max())), int(min(h, q[:, 1].max())))
+        out.append({"position": pos, "row": 3 - (pos - 1) // 3, "col": (pos - 1) % 3 + 1, "box": box,
+                    "quad": q.round(1).tolist(), "image": with_letters(gel), "crop": engine.crop_gel(img_bgr, H, pos),
+                    "kind": "gel", "reliable": reliable})
     return out
+
+
+class SheetNotFound(ValueError):
+    pass
+
+
+def cut(img_bgr: np.ndarray, layout: str = "auto"):
+    """Cut a picture into samples. Returns (layout used, picture turned upright, cells).
+
+    auto: a 9 IF sheet by the position of its gels; else, if the whole picture looks like one
+    sample, that sample; else 3 x 3 samples by finding the gaps."""
+    if layout in ("auto", "if9"):
+        found = engine.find_gel(img_bgr)
+        if found:
+            up, H, q = found
+            return "if9", up, split_if9(up, H, q["reliable"])
+        if layout == "if9":
+            raise SheetNotFound("The nine samples of a 9 IF sheet were not found in this picture.")
+        layout = "1x1" if engine.looks_like_sample(engine.crop_single(img_bgr)) else "3x3"
+    if layout == "1x1":
+        h, w = img_bgr.shape[:2]
+        cells = [{"position": 1, "row": 1, "col": 1, "box": (0, 0, w, h), "image": img_bgr.copy()}]
+    else:
+        cells = split_sheet(img_bgr, *LAYOUTS[layout])
+        for c in cells:
+            x0, y0, x1, y1 = c["box"] = engine.fit_box(img_bgr, c["box"])
+            c["image"] = img_bgr[y0:y1, x0:x1].copy()
+    for c in cells:
+        c.update(crop=engine.crop_single(c["image"]), kind="strip", reliable=True)
+    return layout, img_bgr, cells
+
+
+def draw_marks(img_bgr, cell, band):
+    """The model's marks of one sample, drawn on the whole sheet (in place)."""
+    if not band:
+        return
+    t = max(2, int(min(img_bgr.shape[:2]) / 450))
+    if cell.get("quad"):
+        src = np.float32([[0, engine.HEADER], [engine.TILE_W, engine.HEADER], [engine.TILE_W, engine.TILE_H], [0, engine.TILE_H]])
+        M = cv2.getPerspectiveTransform(np.float32(src / (engine.TILE_W, engine.TILE_H)), np.float32(cell["quad"]))
+    else:
+        x0, y0, x1, y1 = cell["box"]
+        M = np.float64([[x1 - x0, 0, x0], [0, y1 - y0, y0], [0, 0, 1]])
+    for b in [band] + band.get("more", []):
+        c = np.float32([[[b["x0"], b["y0"]], [b["x1"], b["y0"]], [b["x1"], b["y1"]], [b["x0"], b["y1"]]]])
+        cv2.polylines(img_bgr, [cv2.perspectiveTransform(c, M).round().astype(np.int32)], True, engine.MARK, t, cv2.LINE_AA)

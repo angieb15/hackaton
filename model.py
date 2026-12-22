@@ -1,381 +1,330 @@
 """
-The gel classifier: one sample (lanes ELP, G, A, M, κ, λ) -> diagnosis.
+The gel model as the station uses it: sample pictures in -> readings, marks and evidence out.
 
-Trained on IFE_train: 400 PHOTOS of 9 IF sheets (3,600 samples; rotation, uneven light,
-glare, dust, exposure 0.5-2.0, three photo qualities). Built step by step - every step,
-rule and result in training/ife_photos/README.md. Tested ONCE on 100 separate photos
-(900 samples): sensitivity 99.7%, specificity 99.6%, PPV 100%, accuracy on answered 99.4%.
+The networks live in ife/ (LaneNet: five small networks that compare the six lanes row by row,
+and a locator that finds the printed marks of a 9 IF sheet). Weights: models/ife/.
+How they were built and tested: training/lanenet/README.md.
 
-A sample is the gel area between the corner marks, 420 x 225 px (cut by sheet.split_if9).
-89 readable numbers per sample, all relative to the ELP lane of the same sample:
-  * stain = blue minus green (grey print, grey/green photo tint -> 0)
-  * narrow top-hat (17 rows): sharp bands; wide top-hat (35 rows) + edge steepness: thick bands
-  * "same height" heavy (G/A/M) + light (κ/λ) pairs, κ/λ balance
-  * clone features: bands per lane, pairs, heights, light bands with no heavy partner
-Classifier: standardised features + logistic regression (C=0.01).
-
-Decision (thresholds chosen by cross-validation on the training photos only):
-  * negative       if P(negative) >= 0.9
-  * the best type  if its probability >= 0.3
-  * "review"       otherwise (Inconclusive - the reader decides)
+A sample is read as 8 separate yes/no questions (IgG/IgA/IgM with κ or λ, free κ, free λ), so
+several antibodies in one sample are all named. Confidence: 0 = a coin flip on at least one of the
+questions, 1 = certain. Below 0.5 the station answers "Unclear" and the reader decides
+(cross-validation: right 97.7-100% of the time above 0.5, down to 53% below 0.2).
 """
 from __future__ import annotations
 
-import os
-import warnings
-from typing import Optional
+import base64
+import json
+from dataclasses import dataclass, field
 
 import cv2
-import joblib
 import numpy as np
-from scipy.ndimage import grey_opening, uniform_filter1d
-from scipy.signal import find_peaks
+import torch
 
-_RES = getattr(__import__("sys"), "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODEL = os.path.join(_RES, "models", "ife_model.joblib")
-FEATURE_VERSION = "ife-photo-1"
+from ife import explain as ex
+from ife import gels, geometry as geo
+from ife import strips
+from ife.input_check import InputCheck, thumbnail
+from ife.labels import N_INTACT, PATTERNS
+from ife.locator import Locator
+from ife.model import build
+from ife.paths import LOCK, WEIGHTS
+from ife.predict import Classifier, confidence, device
+from store import LABEL_TEXT, ab_text, canonical, join_abs
 
-T_HEALTHY = 0.9      # step 7
-T_TYPE = 0.3
-HEADER = 24          # strip with the lane letters that the app adds above each sample (not measured)
+SHIPPED = "lanenet-1"                    # name of the model that comes with the app
+HEADER = 24                              # white strip with the lane letters, above each sample of a 9 IF sheet
+TILE_W, TILE_H = geo.CELL_W, geo.CELL_H + HEADER
+MARK = (109, 105, 255)                   # BGR, coral of the logo: the model's marks (--mark in static/app.css)
+CUT = 0.5                                # a pattern is reported from this score
+CFG = json.loads((WEIGHTS / "config.json").read_text())
+N_BASE = sum(CFG["oof"][k]["n"] for k in ("gels", "strips"))          # samples the shipped model learned from
 
-# dataset answers -> labels used by the app
-DATASET_CLASSES = {"Negative": "negative", "IgG-κ": "G-K", "IgG-λ": "G-L", "IgA-κ": "A-K", "IgA-λ": "A-L",
-                   "IgM-κ": "M-K", "IgM-λ": "M-L", "Free κ": "free-K", "Free λ": "free-L"}
+ANTIBODIES = [(h, l) for h in "GAM" for l in "KL"] + [("-", "K"), ("-", "L")]      # same order as PATTERNS
+NAMES = [ab_text(h, l) for h, l in ANTIBODIES]                                     # "IgG κ" ... "λ only"
+KEYS = [f"free-{l}" if h == "-" else f"{h}-{l}" for h, l in ANTIBODIES]            # the station's labels
 
 
-def dataset_label(answer: str) -> str:
-    """Any combination (Biclonal, Triclonal, "+ Free") is one class: biclonal."""
-    return DATASET_CLASSES.get(answer.strip(), "biclonal")
+def label_of(antibodies) -> str:
+    """List of (heavy, light) -> the station's single label."""
+    if not antibodies:
+        return "negative"
+    return KEYS[ANTIBODIES.index(tuple(antibodies[0]))] if len(antibodies) == 1 else "biclonal"
 
 
 # --------------------------------------------------------------------------- #
-# measuring a sample (identical to training/ife_photos/code/features3.py)
+# parts shared by every model version
 # --------------------------------------------------------------------------- #
-W, H = 420, 225
-LANES = {"ELP": (18, 63), "G": (86, 131), "A": (154, 198), "M": (223, 265), "K": (289, 334), "L": (357, 402)}
-NAMES = list(LANES)
-TOPHAT = 17          # rows: wider than a sharp band, narrower than a smear (chosen on train: step 3)
-NEAR = 9             # rows: bands closer than this are "at the same height"
-STRONG = 0.25        # sharp band: top-hat >= 25% of the ELP lane's strongest band (chosen on train: step 3)
-PROM = 0.04
-TOPHAT_WIDE = 35     # second, wider filter: keeps THICK bands (dense bands, doublets) that the narrow one shaves off
+_shared: dict = {}
 
 
-TILE_W, TILE_H = W, H
+def _part(name, make):
+    with LOCK:
+        if name not in _shared:
+            _shared[name] = make()
+        return _shared[name]
 
 
-def _has_header(img) -> bool:
-    return img.shape[:2] == (H + HEADER, W)
+def _device():
+    return _part("device", device)
 
 
-def _tile(img):
-    if _has_header(img):
-        return img[HEADER:]
-    if img.shape[:2] != (H, W):
-        img = cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
-    return img
+def _marks_at(im):
+    """(homography, quality) from the sheet's 16 printed marks, or None. Only the form the network learned has them."""
+    loc = _part("locator", lambda: Locator(dev=_device()))
+    with LOCK:
+        H, q = loc(im)
+    if H is None or q["marks"] < CFG["min_marks"]:
+        return None
+    q["reliable"] = q["residual_px"] <= CFG["max_residual_px"] * im.shape[1] / 1800
+    return H, q
 
 
-def cut(photo, M, quad_ref):
-    """quad_ref: 4 corners in the reference sheet; M: reference -> photo (2x3)."""
-    q = cv2.transform(np.float32(quad_ref)[None], M)[0]
-    T = cv2.getPerspectiveTransform(q, np.float32([[0, 0], [W, 0], [W, H], [0, H]]))
-    return cv2.warpPerspective(photo, T, (W, H), flags=cv2.INTER_AREA)
+def _agree(H, marks_H, tolerance=.35):
+    """Do both ways of locating put every sample in the same place (within a third of a lane)?"""
+    at = lambda h, s: cv2.perspectiveTransform(geo.cell_quad(s)[None], geo.of_sample(h, s))[0]
+    a, b = (np.stack([at(h, s) for s in range(1, 10)]) for h in (H, marks_H))
+    lane = np.linalg.norm(b[:, 1] - b[:, 0], axis=1).mean() * .161
+    return float(np.linalg.norm(a.mean(1) - b.mean(1), axis=1).max()) < tolerance * lane
 
 
-def stain(s):
-    """Violet stain = blue minus green, minus the local paper level (grey or green tint -> 0)."""
-    s = _tile(s).astype(np.float32)
-    v = s[..., 0] - s[..., 1]
-    v = cv2.medianBlur(v, 3)
-    return np.clip(v - np.percentile(v, 15), 0, None)
+def find_gel(img_bgr):
+    """(sheet turned upright, homographies, quality) if the photo shows a 9 IF sheet in any orientation, else None.
+    If the photo shows much more than the sheet (a camera above a table), only the part with the sheet is returned.
+
+    The gels themselves say where each sample is, so any picture size, spacing or printed form will do.
+    Where the printed marks are readable too they must agree, otherwise the sheet is marked unreliable;
+    they also find sheets on which the gels are not enough (many empty places)."""
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    views = [(rgb, rgb)] + [(rgb[y0:y1, x0:x1], look) for (x0, y0, x1, y1), look in gels.close_ups(rgb)]
+    sure = lambda f: f[3] > 0 and f[2] >= gels.SURE
+    best = None                                             # the photo as it is, then the sheet inside it; upright, then turned
+    for turns in ((0,), (2, 1, 3)):
+        for part, look in views:
+            if best and sure(best[1]):
+                break
+            found = gels.find_gels(look, turns)
+            if found and (best is None or (found[3] > 0, found[2]) > (best[1][3] > 0, best[1][2])):
+                best = part, found
+    if best:
+        part, (turns, H, score, seen) = best
+        im = np.ascontiguousarray(np.rot90(part, turns))
+        marks = _marks_at(im)
+        if marks and not seen:
+            H, q = marks
+        else:
+            q = dict(score=score, seen=seen, reliable=seen > 0 and (not marks or _agree(H, marks[0])))
+        return cv2.cvtColor(im, cv2.COLOR_RGB2BGR), H, q
+    for part, _ in views:
+        for turns in (0, 2, 1, 3):
+            im = np.ascontiguousarray(np.rot90(part, turns))
+            marks = _marks_at(im)
+            if marks:
+                return cv2.cvtColor(im, cv2.COLOR_RGB2BGR), *marks
+    return None
 
 
-def profiles(s):
-    v = stain(s)
-    p = []
-    for n in NAMES:
-        x0, x1 = LANES[n]; q = (x1 - x0) // 4
-        p.append(uniform_filter1d(v[:, x0 + q:x1 - q].mean(1), 3))
-    p = np.array(p)
-    th = p - grey_opening(p, size=(1, TOPHAT))
-    ref = th[0].max() + 1e-3                     # ELP strongest sharp band
-    return p / ref, th / ref
+def crop_gel(img_bgr, H, sample):
+    """What the networks receive: one sample of a 9 IF sheet, straightened (RGB)."""
+    return geo.rectify(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB), H, sample)
 
 
-def peaks(th):
-    out = {}
-    for i, n in enumerate(NAMES[1:], 1):
-        idx, _ = find_peaks(th[i], prominence=PROM, distance=7)
-        out[n] = [(int(j), float(th[i][j])) for j in idx if th[i][j] >= STRONG]
+def crop_single(img_bgr):
+    """The same for a picture of one sample (lane letters at the top, albumin at the bottom)."""
+    return strips.to_canonical(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+
+
+def looks_like_sample(crop) -> bool:
+    return bool(_part("check", InputCheck)([crop])[0])
+
+
+def fit_box(img_bgr, box, shift=0.12, step=0.03):
+    """Nudge a box found by its gaps to where a sample normally sits in its picture: the networks and the
+    input check expect the letters and the gel at a fixed height, and a cut by gaps leaves uneven white edges.
+    Moves one edge at a time, by at most `shift` of the box, and only while the picture fits better."""
+    check, (H, W) = _part("check", InputCheck), img_bgr.shape[:2]
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    place = lambda m: (max(0, round(x0 + m[0] * w)), max(0, round(y0 + m[1] * h)), min(W, round(x1 + m[2] * w)), min(H, round(y1 + m[3] * h)))
+
+    def score(moves):
+        bs = [place(m) for m in moves]
+        return check.score(np.stack([thumbnail(crop_single(img_bgr[b[1]:b[3], b[0]:b[2]])) for b in bs]))
+    if w < 16 or h < 16:
+        return box
+    best, now = (0.0,) * 4, float(score([(0.0,) * 4])[0])
+    for size in (2 * step, step, step / 2):
+        for _ in range(8):
+            tries = [tuple(best[j] + d * (j == e) for j in range(4)) for e in range(4) for d in (-size, size)]
+            tries += [tuple(best[j] + d * (j in (1, 3)) for j in range(4)) for d in (-size, size)]
+            tries = [t for t in tries if max(map(abs, t)) <= shift + 1e-9]
+            s = score(tries)
+            if not s.min() < now - 1e-4:
+                break
+            best, now = tries[int(s.argmin())], float(s.min())
+    return place(best)
+
+
+# --------------------------------------------------------------------------- #
+# from the networks' coordinates to the picture on screen
+# --------------------------------------------------------------------------- #
+def _to_picture(kind, cx, cy):
+    """Position in the networks' picture -> fractions of the picture the reader sees."""
+    if kind == "gel":
+        return (cx / geo.X_SCALE - geo.MARGIN) / geo.CELL_W, (cy - geo.MARGIN + HEADER) / TILE_H
+    return ((cx * strips._sx + strips._ox) + .5) / 128, (strips.ALB_ROW - (cy - strips.ALB_CROP) / strips.V_SCALE + .5) / 128
+
+
+def _marks(kind, on, rows):
+    """One box per lane that carries a reported band: [{x0, x1, y0, y1, name}].
+    Two antibodies that claim the same band (IgM κ and IgM λ, say) share its box, with both names."""
+    out, seen = [], []
+    for k in on:
+        h, l = ANTIBODIES[k]
+        for j, lane in enumerate(([1 + "GAM".index(h)] if h != "-" else []) + [4 + "KL".index(l)]):
+            same = next((o for ln, row, o in seen if ln == lane and abs(row - rows[k]) <= 3), None)
+            if same:
+                same["name"] = " / ".join(filter(None, [same["name"], NAMES[k] if j == 0 else ""]))
+                continue
+            cx = (geo.LANE_X[lane] * geo.CELL_W + geo.MARGIN) * geo.X_SCALE
+            a, b = _to_picture(kind, cx - 15.5, rows[k] - 9), _to_picture(kind, cx + 15.5, rows[k] + 9)
+            x, y = sorted((a[0], b[0])), sorted((a[1], b[1]))
+            fr = [round(float(np.clip(v, 0, 1)), 4) for v in (*x, *y)]
+            out.append(dict(x0=fr[0], x1=fr[1], y0=fr[2], y1=fr[3], name=NAMES[k] if j == 0 else ""))
+            seen.append((lane, rows[k], out[-1]))
     return out
 
 
-def clone_features(th):
-    pk = peaks(th)
-    out = []
-    for n in NAMES[1:]:
-        q = sorted(pk[n], key=lambda t: -t[1]); h = [t[1] for t in q] + [0.0, 0.0, 0.0]
-        out += [len(q), h[0], h[1], h[2], abs(q[0][0] - q[1][0]) if len(q) > 1 else 0]
-    pairs = [(hv, lt, y1, min(a, b)) for hv in "GAM" for lt in "KL"
-             for y1, a in pk[hv] for y2, b in pk[lt] if abs(y1 - y2) <= NEAR]
-    heights = {round(p[2] / NEAR) for p in pairs}
-    st = sorted([p[3] for p in pairs], reverse=True) + [0.0, 0.0, 0.0]
-    light = [(y, h) for n in "KL" for y, h in pk[n]]
-    heavy = [(y, h) for n in "GAM" for y, h in pk[n]]
-    lone_l = [h for y, h in light if not any(abs(y - y2) <= NEAR for y2, _ in heavy)]
-    lone_h = [h for y, h in heavy if not any(abs(y - y2) <= NEAR for y2, _ in light)]
-    out += [len(pairs), len(heights), len({p[0] for p in pairs}), len({p[1] for p in pairs}), st[0], st[1], st[2],
-            len(lone_l), max(lone_l, default=0.0), len(lone_h), max(lone_h, default=0.0),
-            sum(1 for n in "GAM" if pk[n]), sum(1 for n in "KL" if pk[n]), sum(len(v) for v in pk.values())]
-    return np.array(out, np.float32)
+@dataclass
+class Reading:
+    label: str                           # station label; "review" = not sure enough, the reader decides
+    antibodies: list                     # what the model sees, also when it is not sure enough
+    confidence: float
+    why_unsure: str = ""                 # "low confidence" | "unreliable gel alignment" | "not an IFE sample"
+    scores: dict = field(default_factory=dict)
+    top: dict = field(default_factory=dict)
+    votes: int = 0                       # networks (of `networks`) that give this very answer
+    networks: int = 0
+    band: dict | None = None
+    reasons: list = field(default_factory=list)
+
+    @property
+    def antibody_text(self):
+        return join_abs(self.antibodies)
 
 
-def wide(s):
-    """Wide top-hat and edge steepness per lane, both relative to the ELP lane."""
-    v = stain(s)
-    p = []
-    for n in NAMES:
-        x0, x1 = LANES[n]; q = (x1 - x0) // 4
-        p.append(uniform_filter1d(v[:, x0 + q:x1 - q].mean(1), 3))
-    p = np.array(p)
-    narrow = p - grey_opening(p, size=(1, TOPHAT))
-    ref = narrow[0].max() + 1e-3
-    thw = (p - grey_opening(p, size=(1, TOPHAT_WIDE))) / ref
-    g = np.abs(np.diff(p, axis=1))
-    edge = g / (g[0].max() + 1e-3)
-    return thw, edge
-
-
-def extract_features(s):
-    p, th = profiles(s)
-    thw, edge = wide(s)
-    sw = np.array([np.max(np.minimum(thw[1 + i], thw[4 + j])) for i in range(3) for j in range(2)])
-    hv, lt = th[1:4], th[4:6]
-    same = np.array([np.max(np.minimum(hv[i], lt[j])) for i in range(3) for j in range(2)])
-    f = [same, th.max(1), p.max(1), p.mean(1), th[1:].max(1) / (p[1:].max(1) + 1e-3),
-         np.array([th[4].max() - th[5].max(), th[1:4].max() - th[4:6].max(), p[4].mean() - p[5].mean()]),
-         clone_features(th), thw.max(1), edge.max(1), sw]
-    return np.concatenate([np.ravel(x) for x in f]).astype(np.float32)
-
-
-def feature_names():
-    pairs = [f"{h}+{l}" for h in "GAM" for l in "KL"]
-    out = [f"sameheight_{x}" for x in pairs]
-    for k in ("narrow_max", "profile_max", "profile_mean"):
-        out += [f"{k}_{n}" for n in NAMES]
-    out += [f"narrow_vs_total_{n}" for n in NAMES[1:]]
-    out += ["K_minus_L_narrow", "heavy_minus_light_narrow", "K_minus_L_smear"]
-    for n in NAMES[1:]:
-        out += [f"bands_{n}", f"band1_{n}", f"band2_{n}", f"band3_{n}", f"band_gap_{n}"]
-    return out + ["pairs", "pair_heights", "pair_heavy_lanes", "pair_light_lanes", "pair1", "pair2", "pair3",
-                  "lone_light_n", "lone_light_max", "lone_heavy_n", "lone_heavy_max",
-                  "heavy_lanes_banded", "light_lanes_banded", "bands_total"] + \
-        [f"wide_max_{n}" for n in NAMES] + [f"edge_max_{n}" for n in NAMES] + [f"sameheight_wide_{x}" for x in pairs]
-
-
-def make_classifier():
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
-    return make_pipeline(StandardScaler(), LogisticRegression(C=0.01, max_iter=5000))
-
-
-def fit(clf, X, y, sample_weight=None):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        if sample_weight is None:
-            return clf.fit(X, y)
-        return clf.fit(X, y, logisticregression__sample_weight=sample_weight)
-
-
-# --------------------------------------------------------------------------- #
-# the model
-# --------------------------------------------------------------------------- #
-class LinearProba:
-    """The trained scaler + logistic regression as plain numbers, so a saved model
-    loads with any scikit-learn version (or none)."""
-    def __init__(self, mean, scale, coef, intercept, classes):
-        self.mean, self.scale = np.asarray(mean, np.float64), np.asarray(scale, np.float64)
-        self.coef, self.intercept = np.asarray(coef, np.float64), np.asarray(intercept, np.float64)
-        self.classes_ = np.asarray(classes).astype(str)
-
-    @classmethod
-    def from_pipeline(cls, pipe):
-        sc, lr = pipe.named_steps["standardscaler"], pipe.named_steps["logisticregression"]
-        return cls(sc.mean_, sc.scale_, lr.coef_, lr.intercept_, lr.classes_)
-
-    def predict_proba(self, X):
-        z = ((np.asarray(X, np.float64) - self.mean) / self.scale) @ self.coef.T + self.intercept
-        z -= z.max(1, keepdims=True)
-        e = np.exp(z)
-        return e / e.sum(1, keepdims=True)
-
-    def predict(self, X):
-        return self.classes_[self.predict_proba(X).argmax(1)]
-
-    def state(self):
-        return {k: getattr(self, k).tolist() for k in ("mean", "scale", "coef", "intercept")} | \
-            {"classes": [str(c) for c in self.classes_]}
+def _app_words(t: str) -> str:
+    """IFE's names -> the station's: "IgG-κ" -> "IgG κ", "Free κ" -> "κ only"."""
+    for p, n in zip(PATTERNS, NAMES):
+        t = t.replace(p, n)
+    return t
 
 
 class GelModel:
-    def __init__(self, clf, labels, t_healthy: float = T_HEALTHY, t_type: float = T_TYPE):
-        if hasattr(clf, "named_steps"):
-            clf = LinearProba.from_pipeline(clf)
-        self.clf, self.labels, self.t_healthy, self.t_type = clf, labels, t_healthy, t_type
-
-    def _decide(self, P: np.ndarray) -> np.ndarray:
-        """negative if sure enough; else the best type if sure enough; else "review"."""
-        classes = np.array([str(c) for c in self.clf.classes_])
-        others = P.copy()
-        neg = np.zeros(len(P), bool)
-        if "negative" in classes:
-            k = list(classes).index("negative")
-            neg = P[:, k] >= self.t_healthy
-            others[:, k] = -1
-        best = classes[others.argmax(1)]
-        return np.where(neg, "negative", np.where(others.max(1) >= self.t_type, best, "review"))
-
-    def predict_X(self, X: np.ndarray) -> np.ndarray:
-        """Labels for a feature matrix (used to compare model versions)."""
-        return self._decide(self.clf.predict_proba(X))
-
-    def predict(self, img_bgr) -> tuple[str, float, dict]:
-        P = self.clf.predict_proba(extract_features(img_bgr)[None, :])
-        label = str(self._decide(P)[0])
-        classes = [str(c) for c in self.clf.classes_]
-        order = np.argsort(-P[0])
-        top = {classes[i]: round(float(P[0][i]), 3) for i in order[:3]}
-        conf = float(P[0][order[0]]) if label == "review" else float(P[0][classes.index(label)])
-        return label, conf, top
-
-    def save(self, path=DEFAULT_MODEL):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        joblib.dump({"linear": self.clf.state(), "labels": list(self.labels), "t_healthy": self.t_healthy,
-                     "t_type": self.t_type, "features": FEATURE_VERSION}, path)
+    def __init__(self, nets, refer_below=CFG["refer_below"]):
+        self.clf, self.refer_below = Classifier.of(nets, _device()), refer_below
 
     @classmethod
-    def load(cls, path=DEFAULT_MODEL) -> Optional["GelModel"]:
-        if not os.path.exists(path):
-            return None
+    def load(cls, path=None) -> "GelModel | None":
+        """The model shipped with the app, or (path) a version trained in this lab."""
         try:
-            d = joblib.load(path)
+            if path is None:
+                files = sorted(WEIGHTS.glob("member*.pt"))
+                states = [torch.load(f, map_location="cpu", weights_only=True)["state"] for f in files]
+            else:
+                states = torch.load(path, map_location="cpu", weights_only=True)["members"]
+            if not states:
+                raise FileNotFoundError(f"no networks in {WEIGHTS}")
+            nets = []
+            for s in states:
+                n = build("lanenet"); n.load_state_dict(s); nets.append(n.to(_device()).eval())
+            return cls(nets)
         except Exception as e:
-            print(f"[model] could not load {path}: {e} - using rule-based analysis")
+            print(f"[model] could not load {path or WEIGHTS}: {e}")
             return None
-        if d.get("features") != FEATURE_VERSION:
-            print(f"[model] {path} was made for other features - ignored")
-            return None
-        return cls(LinearProba(**d["linear"]), d["labels"], d.get("t_healthy", T_HEALTHY), d.get("t_type", T_TYPE))
+
+    def states(self):
+        with LOCK:
+            return [{k: v.detach().cpu().clone() for k, v in n.state_dict().items()} for n in self.clf.nets]
+
+    # ---------------------------------------------------------------- reading
+    def scores(self, crops):
+        """(networks, samples, 8) scores and (samples, 8) band rows."""
+        with LOCK:
+            return self.clf(np.stack(crops))
+
+    def read(self, crops, kind="gel", reliable=True) -> list[Reading]:
+        P, rows = self.scores(crops)
+        conf, mean = confidence(P), P.mean(0)
+        known = [True] * len(crops) if kind == "gel" else [looks_like_sample(c) for c in crops]
+        return [self._reading(P[:, i], mean[i], rows[i], float(conf[i]), kind, reliable, known[i]) for i in range(len(crops))]
+
+    def _reading(self, members, p, rows, conf, kind, reliable, known) -> Reading:
+        if not known:            # the networks would call an unrelated picture "Negative" with confidence
+            return Reading("review", [], 0.0, "not an IFE sample", reasons=[
+                "The picture does not look like an IFE sample, so the computer gives no answer. "
+                "Check that it shows six lanes, with the lane letters at the top and albumin at the bottom."])
+        on = [k for k in np.argsort(-p, kind="stable") if p[k] >= CUT]
+        abs_ = canonical([ANTIBODIES[k] for k in on])
+        unsure = "unreliable gel alignment" if not reliable else "low confidence" if conf < self.refer_below else ""
+        options = {KEYS[k]: float(p[k]) for k in range(8)} | {"negative": float(1 - p.max())}
+        top = dict(sorted(options.items(), key=lambda t: -t[1])[:max(3, len(on))])
+        votes = int(((members >= CUT) == (p >= CUT)).all(1).sum())
+        r = Reading("review" if unsure else label_of(abs_), abs_, round(conf, 3), unsure,
+                    {KEYS[k]: round(float(p[k]), 4) for k in range(8)}, {k: round(v, 3) for k, v in top.items()}, votes, len(members))
+        marks = _marks(kind, on, rows)
+        if marks:
+            r.band = marks[0] | ({"more": marks[1:]} if len(marks) > 1 else {})
+        r.reasons = self._reasons(r, p, on)
+        return r
+
+    @staticmethod
+    def _reasons(r, p, on):
+        out = []
+        if r.why_unsure == "low confidence":
+            k = int(np.abs(p - CUT).argmin())
+            out.append(f"Not sure enough to answer: {NAMES[k]} scores {p[k]:.2f}, too close to the cut-off of {CUT:.2f}.")
+        elif r.why_unsure:
+            out.append("The printed marks of the sheet were not found precisely, so the lanes may be misplaced.")
+        for k in on:
+            h, l = ANTIBODIES[k]; light = {"K": "κ", "L": "λ"}[l]
+            out.append(f"{NAMES[k]} ({p[k]:.2f}): " + (f"a band in {light} with no partner in G, A or M." if h == "-"
+                       else f"a band at the same height in {h} and {light}."))
+        if not on:
+            k = int(p.argmax())
+            out.append(f"No sharp band in G, A, M, κ or λ. The closest is {NAMES[k]}, at {p[k]:.2f}.")
+        out.append(f"{r.votes} of {r.networks} networks give exactly this answer.")
+        return out
+
+    # ---------------------------------------------------------------- evidence
+    def evidence(self, crop, kind="gel") -> dict:
+        """What the model received, what it found at each height and what each score depends on."""
+        with LOCK:
+            ev = ex.explain(self.clf, crop, "gel" if kind == "gel" else "strip")
+            members = self.clf(crop[None])[0][:, 0]
+        refused = kind != "gel" and not looks_like_sample(crop)
+        maps = {int(k): dict(loss=ev.loss[k].round(3).tolist(), without=ev.without[k].round(3).tolist()) for k in ev.loss}
+        h, w = ev.image.shape[:2]
+        ok, png = cv2.imencode(".png", cv2.cvtColor(ev.image, cv2.COLOR_RGB2BGR))
+        return dict(
+            image="data:image/png;base64," + base64.b64encode(png).decode(), w=w * 2, h=h, step=ex.STEP, cut=CUT,
+            names=NAMES, keys=KEYS, scores=[round(float(v), 4) for v in ev.prob],
+            low=[round(float(v), 4) for v in members.min(0)], high=[round(float(v), 4) for v in members.max(0)],
+            networks=len(members), by_height=ev.rows.round(3).tolist(), maps=maps, centres=ev.centres.tolist(),
+            cols=[(a * 2, b * 2, ex.lane_name(n)) for a, b, n in ex.COLUMNS],
+            lanes=[dict(name=ex.lane_name(n), x=a + b) for a, b, n in ex.COLUMNS if n != "gap"],
+            expected=[[ex.lane_name(x) for x in ex.expected_lanes(k)] for k in range(len(PATTERNS))],
+            why=[_app_words(t) for t in ex.reasons(ev, CUT, refused=refused)], refused=refused)
 
 
-# --------------------------------------------------------------------------- #
-# where are the bands, and why - for the screen
-# --------------------------------------------------------------------------- #
-LANE_TEXT = {"G": "G", "A": "A", "M": "M", "K": "κ", "L": "λ"}
-LABEL_TEXT = {"negative": "Negative", "G-K": "IgG κ", "G-L": "IgG λ", "A-K": "IgA κ", "A-L": "IgA λ",
-              "M-K": "IgM κ", "M-L": "IgM λ", "free-K": "κ only", "free-L": "λ only",
-              "biclonal": "More than one antibody"}
-
-
-def _pairs(pk):
-    """Heavy+light bands at the same height: [(heavy, light, row, strength)], strongest first."""
-    pairs = [(hv, lt, (y1 + y2) // 2, min(a, b)) for hv in "GAM" for lt in "KL"
-             for y1, a in pk[hv] for y2, b in pk[lt] if abs(y1 - y2) <= NEAR]
-    return sorted(pairs, key=lambda p: -p[3])
-
-
-def _box(row, lanes, head, half=10):
-    x0 = min(LANES[n][0] for n in lanes) - 3
-    x1 = max(LANES[n][1] for n in lanes) + 3
-    h = H + head
-    return {"x0": round(x0 / W, 4), "x1": round(x1 / W, 4),
-            "y0": round((head + max(0, row - half)) / h, 4), "y1": round((head + min(H, row + half)) / h, 4)}
-
-
-def _strongest(th, thw, lanes):
-    """Row of the strongest band in these lanes (narrow filter, or wide one for a thick band)."""
-    idx = [NAMES.index(n) for n in lanes]
-    sig = th[idx].sum(0)
-    if sig.max() < STRONG * len(idx) / 2:
-        sig = thw[idx].sum(0)
-    return int(np.argmax(sig))
-
-
-def band_mark(img_bgr: np.ndarray, label: str) -> Optional[dict]:
-    """The model's band(s) as fractions of the picture {x0, x1, y0, y1, more: [...]}."""
-    if label in ("negative", "review", "") or ("-" not in label and label != "biclonal"):
-        return None
-    head = HEADER if _has_header(img_bgr) else 0
-    _, th = profiles(img_bgr)
-    thw, _ = wide(img_bgr)
-    pk = peaks(th)
-    if label == "biclonal":
-        boxes, rows = [], []
-        for p in _pairs(pk):                               # one mark per height with a heavy+light pair
-            if all(abs(p[2] - r) > NEAR for r in rows):
-                rows.append(p[2]); boxes.append(_box(p[2], ["G", "L"], head))
-        heavy = [y for n in "GAM" for y, _ in pk[n]]
-        for n in "KL":                                     # + a light band with no heavy partner (free light chain)
-            for y, _ in pk[n]:
-                if not any(abs(y - y2) <= NEAR for y2 in heavy) and all(abs(y - r) > NEAR for r in rows):
-                    rows.append(y); boxes.append(_box(y, [n], head))
-        if not boxes:
-            return None
-        b = boxes[0]
-        if len(boxes) > 1:
-            b["more"] = boxes[1:]
-        return b
-    heavy, light = label.split("-")
-    lanes = [n for n in (heavy, light) if n in LANES]
-    row = _strongest(th, thw, lanes)
-    return _box(row, lanes if heavy == "free" else ["G", "L"], head)
-
-
-def explain(img_bgr: np.ndarray, label: str, top: dict) -> list[str]:
-    _, th = profiles(img_bgr)
-    thw, _ = wide(img_bgr)
-    pk = peaks(th)
-    strong = {n: float(max(th[NAMES.index(n)].max(), thw[NAMES.index(n)].max() * 0.5)) for n in "GAMKL"}
-    ranked = sorted(strong, key=strong.get, reverse=True)
-    out = []
-    if label == "negative":
-        out.append("No band stands out of the smear in G, A, M, κ or λ.")
-    elif label == "review":
-        out.append("Inconclusive: the model is not sure enough of any answer - the reader decides.")
-        out.append("Most likely: " + ", ".join(f"{LABEL_TEXT.get(k, k)} {v:.0%}" for k, v in top.items()) + ".")
-    elif label == "biclonal":
-        seen = sorted({f"{LANE_TEXT[h]} + {LANE_TEXT[l]}" for h, l, _, _ in _pairs(pk)})
-        heavy = [y for n in "GAM" for y, _ in pk[n]]
-        lone = sorted({LANE_TEXT[n] for n in "KL" for y, _ in pk[n] if not any(abs(y - y2) <= NEAR for y2 in heavy)})
-        parts = []
-        if seen:
-            parts.append("bands at the same height in " + ", ".join(seen))
-        if lone:
-            parts.append(" and ".join(lone) + " band without a heavy chain (free light chain)")
-        out.append("More than one antibody: " + ("; ".join(parts) if parts else "several separate bands") + ".")
-    else:
-        heavy, light = label.split("-")
-        if heavy in LANES:
-            out.append(f"Band in {LANE_TEXT[heavy]} and {LANE_TEXT[light]} at the same height.")
-        else:
-            out.append(f"Band in {LANE_TEXT[light]} without a matching heavy chain (G, A or M).")
-    out.append("Strongest bands (relative to the ELP lane): " +
-               ", ".join(f"{LANE_TEXT[n]} {strong[n]:.2f}" for n in ranked[:3]) + ".")
-    return out
-
-
-def draw(img_bgr: np.ndarray, label: str) -> np.ndarray:
-    """The sample picture with the lanes used by the model and its band(s)."""
+def draw(img_bgr, band) -> np.ndarray:
+    """The sample picture with the model's marks (for the enlarged view and the files on disk)."""
     out = img_bgr.copy()
     h, w = out.shape[:2]
-    sx = w / W
-    head = HEADER if _has_header(img_bgr) else 0
-    for n, (x0, x1) in LANES.items():
-        cv2.rectangle(out, (int(x0 * sx), head), (int(x1 * sx), h - 1), (170, 170, 170), 1)
-    b = band_mark(img_bgr, label)
-    for x in ([b] + b.get("more", [])) if b else []:
-        cv2.rectangle(out, (int(x["x0"] * w), int(x["y0"] * h)), (int(x["x1"] * w), int(x["y1"] * h)), (107, 0, 211), 2)
+    t = max(1, round(w / 300))
+    for b in ([band] + band.get("more", [])) if band else []:
+        p, q = (int(b["x0"] * w), int(b["y0"] * h)), (int(b["x1"] * w), int(b["y1"] * h))
+        cv2.rectangle(out, p, q, MARK, t)
     return out
+
+
+assert len(ANTIBODIES) == len(PATTERNS) and N_INTACT == 6 and all(k in LABEL_TEXT for k in KEYS)

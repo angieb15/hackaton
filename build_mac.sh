@@ -19,14 +19,21 @@ done
 iconutil -c icns "$ICONSET" -o assets/icon.icns
 rm -rf "$ICONSET"
 
+# (the excluded packages are not used by the station; an older venv may still hold them)
 pyinstaller --noconfirm --clean --windowed \
   --name "Second Look" \
   --icon assets/icon.icns \
   --osx-bundle-identifier org.secondlook.station \
   --add-data "static:static" \
   --add-data "models:models" \
-  --collect-submodules sklearn \
+  --exclude-module sklearn --exclude-module joblib --exclude-module pandas \
+  --exclude-module tkinter --exclude-module pytest --exclude-module tensorboard \
   desktop.py
+
+# the camera: macOS shows this sentence when it asks for permission; then the bundle is sealed again
+APP="dist/Second Look.app"
+plutil -replace NSCameraUsageDescription -string "Second Look uses the camera to photograph the gel sheets." "$APP/Contents/Info.plist"
+codesign --force --sign - "$APP"
 
 echo ""
 echo "Done: dist/Second Look.app"

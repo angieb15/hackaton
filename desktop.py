@@ -25,6 +25,26 @@ from werkzeug.serving import make_server
 import app as station
 
 
+def allow_station_camera(port):
+    """macOS: let the station's own page use the camera (picture only, no sound). macOS itself still asks
+    the user once; without this the window would ask again at every photo session."""
+    if sys.platform != "darwin":
+        return
+    import objc
+    import WebKit
+    from webview.platforms.cocoa import BrowserView
+
+    @objc.typedSelector(b"v@:@@@q@?")                       # kind is a number, decide is a block
+    def webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_(
+            self, webview_, origin, frame, kind, decide):
+        own = origin.host() == "127.0.0.1" and origin.port() == port
+        camera = kind == WebKit.WKMediaCaptureTypeCamera
+        decide(WebKit.WKPermissionDecisionGrant if own and camera else WebKit.WKPermissionDecisionDeny)
+
+    objc.classAddMethods(BrowserView.BrowserDelegate,
+                         [webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler_])
+
+
 class Api:
     """Functions the page can call through window.pywebview.api.* -
     things a browser page cannot do by itself (native save dialog)."""
@@ -55,10 +75,11 @@ def main():
     threading.Thread(target=station.watch_inbox, daemon=True).start()
     print(f"Second Look desktop - data folder: {station.DATA}")
 
+    allow_station_camera(port)
     api = Api()
     api.window = webview.create_window(
         "Second Look", f"http://127.0.0.1:{port}/", js_api=api,
-        width=1440, height=920, min_size=(1100, 720), background_color="#f3f5fa",
+        width=1440, height=920, min_size=(1100, 720), background_color="#f4f6fd",
     )
     webview.start(debug="--debug" in sys.argv)
     server.shutdown()          # window closed -> stop the server

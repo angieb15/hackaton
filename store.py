@@ -16,6 +16,9 @@ FIELDS = [
     # computer (saved at scan time, hidden from the user until they answer)
     "ai_label", "ai_call", "ai_category", "ai_confidence", "ai_source",
     "ai_rule_label", "ai_model_label", "ai_model_version", "ai_top3", "ai_reasons",
+    # every antibody the model sees (e.g. "G-K;--L"), its 8 scores, why it is unsure, and the networks that agree
+    "ai_antibodies", "ai_scores", "ai_unsure", "ai_votes", "sample_kind",
+    "source",                                    # camera | upload | scanner (empty: before the camera was added)
     # human
     "operator", "human_detected", "human_label", "human_other_text", "human_at",
     "human_edited", "human_first_label",
@@ -25,7 +28,7 @@ FIELDS = [
     "ai_band",
     "human_seconds",
     # comparison + verdict
-    "auto_match", "verdict", "final_label", "notes", "reviewed_at", "status",
+    "auto_match", "verdict", "final_label", "final_antibodies", "notes", "reviewed_at", "status",
 ]
 
 # label -> display text
@@ -39,6 +42,33 @@ LABEL_TEXT = {
     "biclonal": "More than one antibody", "review": "Borderline finding", "other": "Other",
     "retake": "Photo retake needed",
 }
+
+
+HEAVY = {"G": "IgG", "A": "IgA", "M": "IgM"}
+LIGHT = {"K": "κ", "L": "λ"}
+
+
+# antibodies: (heavy, light) with "-" for a chain that is not seen; in the file "G-K;--L"
+def ab_text(h, l):
+    if h == "-":
+        return f"{LIGHT[l]} only"
+    if l == "-":
+        return f"{HEAVY[h]}, no light chain"
+    return f"{HEAVY[h]} {LIGHT[l]}"
+
+
+def canonical(antibodies):
+    """One fixed order (IgG, IgA, IgM, light chain only), so that lists can be compared."""
+    return sorted({tuple(a) for a in antibodies}, key=lambda a: ("GAM-".index(a[0]), "KL-".index(a[1])))
+
+
+def join_abs(antibodies):
+    return ";".join(f"{h}-{l}" for h, l in antibodies)
+
+
+def split_abs(text):
+    """"G-K;--L" -> [("G", "K"), ("-", "L")]"""
+    return [(x[0], x[2]) for x in (text or "").split(";") if len(x) == 3]
 
 
 def now():
