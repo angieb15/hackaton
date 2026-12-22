@@ -212,6 +212,52 @@ def _if9_mask(canon, shape, ds):
 
 
 IF9_MIN_SCORE = 0.45      # real sheet photos score 0.65-0.9; a photo without the sheet (or cut wrongly) < 0.2
+IF9_PRINT_MIN = 0.55      # printed parts only: sheets with 0-9 samples 0.77-0.98; not a sheet <= 0.27
+_IF9_PRINT = {}
+
+
+def _if9_print_mask(ds):
+    """The printed sheet without the 9 gel areas (letters, corner marks, numbers, bars): what every
+    sheet has, however many samples were run on it."""
+    if ds not in _IF9_PRINT:
+        canon, _, MK = _if9_ref()
+        m = MK[ds].copy()
+        for q in canon:
+            c = q.mean(0)
+            cv2.fillPoly(m, [(((q - c) * 0.97 + c) * ds).astype(np.int32)], 0)
+        _IF9_PRINT[ds] = m
+    return _IF9_PRINT[ds]
+
+
+def _if9_print_search(g, T):
+    """For a sheet with few samples (the gel areas match nothing): find it by its printing,
+    anywhere in the photo and at 70-135% size. Returns (score, warp reference->photo) or None."""
+    _, _, MK = _if9_ref()
+    MP = _if9_print_mask(0.25)
+    ys, xs = np.nonzero(MK[0.25])
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    tpl, msk = T[y0:y1, x0:x1], MP[y0:y1, x0:x1].astype(np.float32)
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-6)
+    pad = g.shape[1] // 5
+    gp = cv2.copyMakeBorder(g, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    cands = []
+    for sc in np.arange(0.70, 1.36, 0.05):
+        t = cv2.resize(tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+        m = cv2.resize(msk, None, fx=sc, fy=sc, interpolation=cv2.INTER_NEAREST)
+        r = cv2.matchTemplate(gp, t, cv2.TM_CCORR_NORMED, mask=m)
+        r[~np.isfinite(r)] = 0
+        _, v, _, (u, w) = cv2.minMaxLoc(r)
+        cands.append((v, sc, u - pad, w - pad))
+    best = None
+    for v, sc, u, w in [(0, 1.0, x0, y0)] + sorted(cands, reverse=True)[:3]:
+        W0 = np.array([[sc, 0, u - sc * x0], [0, sc, w - sc * y0]], np.float32)
+        try:
+            cc, Wf = cv2.findTransformECC(T, g, W0, cv2.MOTION_AFFINE, crit, MP, 5)
+        except cv2.error:
+            continue
+        if best is None or cc > best[0]:
+            best = (cc, Wf)
+    return best
 
 
 def _if9_wide_search(g, T, MK):
@@ -255,10 +301,14 @@ def quick_find_if9(photo: np.ndarray):
     tpl = T[y0:y1, x0:x1]
     pad = g.shape[1] // 5
     gp = cv2.copyMakeBorder(g, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    msk = _if9_print_mask(0.25)[y0:y1, x0:x1].astype(np.float32)
     best = (-1.0, 1.0, 0, 0)
     for sc in np.arange(0.70, 1.36, 0.05):
         t = cv2.resize(tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
-        _, v, _, (u, w) = cv2.minMaxLoc(cv2.matchTemplate(gp, t, cv2.TM_CCOEFF_NORMED))
+        m = cv2.resize(msk, None, fx=sc, fy=sc, interpolation=cv2.INTER_NEAREST)
+        r = cv2.matchTemplate(gp, t, cv2.TM_CCORR_NORMED, mask=m)
+        r[~np.isfinite(r)] = 0
+        _, v, _, (u, w) = cv2.minMaxLoc(r)
         if v > best[0]:
             best = (v, sc, u - pad, w - pad)
     v, sc, u, w = best
@@ -295,11 +345,17 @@ def find_if9(photo: np.ndarray):
         wide = _if9_wide_search(g, T[0.25], MK[0.25])
         if wide is not None and (best is None or wide[0] > best[0]):
             best = wide
+    mask = MK
+    if best is None or best[0] < 0.6:
+        # Few samples on the sheet (empty places match nothing): find it by its printing alone.
+        pr = _if9_print_search(g, T[0.25])
+        if pr is not None and pr[0] >= IF9_PRINT_MIN:
+            best, mask = pr, {0.5: _if9_print_mask(0.5)}
     if best is None or best[0] < IF9_MIN_SCORE:
         raise ValueError("9 IF sheet not found in the photo - place the whole sheet inside the frame and try again")
     Wm = best[1].copy(); Wm[:, 2] *= 2
     try:
-        cc, Wm = cv2.findTransformECC(T[0.5], _if9_prep(photo, 0.5), Wm, cv2.MOTION_AFFINE, crit(100), MK[0.5], 5)
+        cc, Wm = cv2.findTransformECC(T[0.5], _if9_prep(photo, 0.5), Wm, cv2.MOTION_AFFINE, crit(100), mask[0.5], 5)
     except cv2.error:
         cc = best[0]
     M = Wm.copy(); M[:, 2] *= 2

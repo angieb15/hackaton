@@ -346,11 +346,15 @@ def next_sheet_id(filename: str = ""):
 def _split_and_ingest(sheet_id, img, layout, name):
     rows, cols = LAYOUTS[layout]
     cells = split_if9(img) if layout == "if9" else split_sheet(img, rows, cols)
+    # a sheet need not be full: places where no sample was run are left out
+    empty = [c["position"] for c in cells if not gelmodel.has_sample(c["image"])] if layout == "if9" else []
+    if len(empty) == len(cells):
+        raise ValueError("no samples on this sheet - every place is empty")
     with open(os.path.join(SHEETS, sheet_id + ".json"), "w", encoding="utf-8") as f:
         json.dump({"sheet_id": sheet_id, "layout": layout, "file": name,
-                   "boxes": [c["box"] for c in cells], "at": now()}, f)
+                   "boxes": [c["box"] for c in cells], "empty": empty, "at": now()}, f)
     return [ingest(name, f"{sheet_id}-{c['position']}", c["image"], sheet_id, c["position"])
-            for c in cells]
+            for c in cells if c["position"] not in empty]
 
 
 def ingest_sheet(path: str, layout: str | None = None, sheet_id: str = "") -> list:
@@ -473,7 +477,12 @@ def queue():
         p = public(r)
         p["mine"] = False
         pending.append(p)
-    return jsonify(pending=pending, total=len(rows), model=bool(models.model),
+    sheets = {}
+    for p in pending:
+        if p["sheet_id"] and p["sheet_id"] not in sheets:
+            m = _sheet_meta(p["sheet_id"]) or {}
+            sheets[p["sheet_id"]] = {"empty": m.get("empty", []), "places": len(m.get("boxes", []))}
+    return jsonify(pending=pending, sheets=sheets, total=len(rows), model=bool(models.model),
                    model_version=models.active,
                    candidate_waiting=bool(models.pending_candidate()))
 
@@ -543,6 +552,7 @@ def sheet_info(sheet_id):
     if not meta:
         abort(404)
     rows = _sheet_rows(sheet_id)
+    meta.setdefault("empty", [])
     return jsonify(**meta, samples=[{
         "scan_id": r["scan_id"], "position": int(r["sheet_position"] or 0),
         "status": r["status"], "image_file": r["image_file"], "scanned_at": r["scanned_at"],

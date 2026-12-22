@@ -141,6 +141,7 @@ async function refreshQueue() {
     const known = new Set(queue.map((x) => x.scan_id));
     const fresh = q.pending.filter((x) => !known.has(x.scan_id));
     queue = q.pending;
+    sheetInfo = q.sheets || {};
     renderQueue();
     $("#statEngine").textContent = q.model ? `model ${q.model_version}` : "rules";
     $("#tabDot").classList.toggle("hidden", !q.candidate_waiting);
@@ -154,6 +155,8 @@ async function refreshQueue() {
     refreshStats();
   } catch (e) { console.warn(e); }
 }
+let sheetInfo = {};       // sheet -> {empty: places with no sample, places}
+const EMPTY_TILE = (p) => `<button class="tile empty" disabled aria-label="Place ${p}: no sample on the sheet" title="No sample in this place"><b>${p}</b><small>Empty</small></button>`;
 function renderQueue() {
   $("#statPending").textContent = queue.length;
   $("#chipPending").classList.toggle("live", queue.length > 0);
@@ -176,13 +179,14 @@ function renderQueue() {
   const card = (g) => {
     const open = new Set(g.items.map((s) => +s.sheet_position));
     const here = current && current.sheet_id === g.key;
-    const n = Math.max(9, ...open);
+    const info = sheetInfo[g.key] || {}, empty = new Set(info.empty || []);
+    const n = Math.max(info.places || 9, ...open);
     const order = n === 9 ? [7, 8, 9, 4, 5, 6, 1, 2, 3] : Array.from({ length: n }, (_, i) => i + 1);
     const first = [...g.items].sort((a, b) => a.sheet_position - b.sheet_position)[0];
-    const mini = order.map((p) => `<i class="${here && +current.sheet_position === p ? "now" : open.has(p) ? "open" : "read"}"></i>`).join("");
+    const mini = order.map((p) => `<i class="${here && +current.sheet_position === p ? "now" : open.has(p) ? "open" : empty.has(p) ? "empty" : "read"}"></i>`).join("");
     return `<li class="q-card${here ? " active" : ""}" data-id="${esc(here ? current.scan_id : first.scan_id)}" title="Open this sheet">
       <span class="q-mini" style="grid-template-columns:repeat(${n === 9 ? 3 : Math.min(n, 5)},1fr)">${mini}</span>
-      <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${g.items.length} of ${n} left</small></span>
+      <span class="q-info"><b><bdi>${esc(nice(g.key))}</bdi></b><small>${g.items.length} of ${n - empty.size} left${empty.size ? ` · ${n - empty.size} samples` : ""}</small></span>
       <button class="q-view" data-sheet="${esc(g.key)}" title="View the whole sheet" aria-label="View the whole sheet">▦</button></li>`;
   };
   // the sheet on screen is the map above; the list holds the other sheets
@@ -229,11 +233,12 @@ async function renderStrip(s) {
   if (tracker.sheet !== s.sheet_id) { tracker.sheet = s.sheet_id; tracker.seen = {}; tracker.pct = 0; }
   const xs = sh.samples, n = xs.length;
   const read = xs.filter((x) => x.status === "done" || x.status === "retake").length;
-  const nine = n === 9 && sh.layout === "if9";
-  const order = nine ? IF9_ORDER.map((p) => xs.find((x) => x.position === p)).filter(Boolean) : xs;
+  const nine = sh.layout === "if9" && n + sh.empty.length === 9;
+  const order = nine ? IF9_ORDER.map((p) => xs.find((x) => x.position === p) || p) : xs;
   const cols = nine ? 3 : Math.min(n, 5);
   const nextOpen = xs.find((x) => x.scan_id !== current.scan_id && x.status === "pending");
   const tile = (x) => {
+    if (typeof x === "number") return EMPTY_TILE(x);
     const here = x.scan_id === current.scan_id;
     const was = tracker.seen[x.scan_id];
     const pop = was && was !== x.status && (x.status === "done" || x.status === "retake");
@@ -249,6 +254,7 @@ async function renderStrip(s) {
   el.innerHTML = `
     <div class="tr-head"><span class="tr-title" title="${esc(nice(s.sheet_id))}"><bdi>${esc(nice(s.sheet_id))}</bdi></span>
       <span class="tr-count">${read === n ? "✓ Sheet complete" : `<b>${read}</b> / ${n} read`}</span></div>
+    ${sh.empty.length ? `<div class="tr-empty">${n} samples on this sheet · ${sh.empty.length} empty ${sh.empty.length === 1 ? "place" : "places"}</div>` : ""}
     <div class="tr-bar"><i style="width:${tracker.pct}%"></i></div>
     <div class="tr-grid" style="grid-template-columns:repeat(${cols},1fr)">${order.map(tile).join("")}</div>
     <div class="tr-foot">
@@ -262,6 +268,7 @@ async function renderStrip(s) {
   const tiles = [...el.querySelectorAll(".tile")];
   const pop = el.querySelector(".tr-pop");
   tiles.forEach((b, k) => {
+    if (b.disabled) return;                    // empty place
     b.onclick = () => { if (b.dataset.id !== current.scan_id) openScan(b.dataset.id); };
     b.onmouseenter = b.onfocus = () => {
       if (!b.dataset.img || b.classList.contains("here")) { pop.classList.add("hidden"); return; }
@@ -277,7 +284,9 @@ async function renderStrip(s) {
       const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[e.key];
       if (d === undefined) return;
       e.preventDefault(); e.stopPropagation();
-      const t = tiles[k + d];
+      let j = k + d;
+      while (tiles[j] && tiles[j].disabled) j += d;            // jump over empty places
+      const t = tiles[j];
       if (t) { b.tabIndex = -1; t.tabIndex = 0; t.focus(); }
     };
   });
@@ -688,13 +697,13 @@ function showSummary(id, sh) {
   $("#sumAgree").innerHTML = judged.length
     ? `<span>Computer agreed on <b>${agree} of ${judged.length}</b></span><div class="tr-bar"><i style="width:0"></i></div><b>${p}%</b>`
     : `<span class="muted">No samples were compared.</span>`;
-  const nine = n === 9 && sh.layout === "if9";
-  const order = nine ? IF9_ORDER.map((q) => xs.find((x) => x.position === q)).filter(Boolean) : xs;
+  const nine = sh.layout === "if9" && n + (sh.empty || []).length === 9;
+  const order = nine ? IF9_ORDER.map((q) => xs.find((x) => x.position === q) || q) : xs;
   $("#sumGrid").style.gridTemplateColumns = `repeat(${nine ? 3 : Math.min(n, 5)},1fr)`;
-  $("#sumGrid").innerHTML = order.map((x) => `<button class="tile st-${esc(x.status)}" data-id="${esc(x.scan_id)}"
+  $("#sumGrid").innerHTML = order.map((x) => typeof x === "number" ? EMPTY_TILE(x) : `<button class="tile st-${esc(x.status)}" data-id="${esc(x.scan_id)}"
       aria-label="Sample ${x.position}: ${esc(x.result)}">${x.agree === "no" ? '<span class="diff">≠</span>' : ""}
       <b>${x.position}</b><small><bdi>${esc(x.result || "—")}</bdi></small></button>`).join("");
-  $$("#sumGrid .tile").forEach((b) => b.onclick = () => { closeSummary(); openScan(b.dataset.id); });
+  $$("#sumGrid .tile:not(.empty)").forEach((b) => b.onclick = () => { closeSummary(); openScan(b.dataset.id); });
   $("#sumNote").classList.toggle("hidden", !diff.length);
   $("#sumNote").textContent = diff.length
     ? `≠ ${diff.length === 1 ? "Sample" : "Samples"} ${diff.map((x) => x.position).join(", ")}: you and the computer disagreed. Click a sample to look again.` : "";

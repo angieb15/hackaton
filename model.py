@@ -92,6 +92,18 @@ def stain(s):
     return np.clip(v - np.percentile(v, 15), 0, None)
 
 
+EMPTY_ELP = 15.0     # ELP lane strength: real samples >= 25 (1st pct 38), empty places on a sheet <= 9
+
+
+def has_sample(s) -> bool:
+    """Was a sample run in this place of the sheet? Every sample has an ELP lane with sharp
+    bands; an empty place is bare gel."""
+    v = stain(s)
+    x0, x1 = LANES["ELP"]; q = (x1 - x0) // 4
+    p = uniform_filter1d(v[:, x0 + q:x1 - q].mean(1), 3)
+    return float((p - grey_opening(p, size=TOPHAT)).max()) >= EMPTY_ELP
+
+
 def profiles(s):
     v = stain(s)
     p = []
