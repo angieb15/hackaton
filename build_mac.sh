@@ -28,6 +28,13 @@ pyinstaller --noconfirm --clean --windowed \
   --collect-submodules sklearn \
   desktop.py
 
+# camera (Logitech C920 or any other): macOS only lets an app use the camera if it says why
+APP="dist/Second Look.app"
+PLIST="$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Second Look uses the camera to photograph IFE gel sheets.'" "$PLIST"
+codesign --force --deep --sign - "$APP"        # the plist changed: sign the app again (ad-hoc)
+
 echo ""
 echo "Done: dist/Second Look.app"
 echo "Scans and records will be kept in: ~/Documents/Second Look/"

@@ -735,6 +735,220 @@ $("#inboxBtn").onclick = async () => {
   catch { const i = await api("/api/info"); toast(`Scans folder: ${i.inbox}`); }
 };
 
+/* ---------------- camera: film the sheet (Logitech C920 first), take the photo, send it ---------------- */
+// The window's own camera is used when it can (it knows the cameras' names, so the C920 is picked
+// by name); otherwise the station opens the camera itself (/api/camera/server/*).
+const CAM = { mode: null, stream: null, server: null, timer: null, blob: null, guide: null, busy: false };
+const CAM_PREF = /c920|logitech/i;
+const camOpen = () => !$("#camDlg").classList.contains("hidden");
+function camStatus(text, seen) {
+  $("#camStatus span").textContent = text;
+  $("#camStage").classList.toggle("seen", !!seen);
+}
+function camMessage(html) {
+  $("#camMsg").innerHTML = html || "";
+  $("#camMsg").classList.toggle("hidden", !html);
+}
+async function camGuide() {
+  if (!CAM.guide) CAM.guide = await api("/api/camera/guide");
+  const g = CAM.guide, [a, b, c, d] = g.box, pad = 30;
+  const f = $("#gFrame");
+  f.setAttribute("x", a - pad); f.setAttribute("y", b - pad);
+  f.setAttribute("width", c - a + 2 * pad); f.setAttribute("height", d - b + 2 * pad);
+  f.setAttribute("rx", 18);
+  $("#gDim").setAttribute("d", `M0 0H${g.w}V${g.h}H0Z M${a - pad} ${b - pad}V${d + pad}H${c + pad}V${b - pad}Z`);
+  $("#gSamples").innerHTML = g.samples.map((q) => {
+    const xs = q.map((p) => p[0]), ys = q.map((p) => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return `<rect x="${x}" y="${y}" width="${Math.max(...xs) - x}" height="${Math.max(...ys) - y}" rx="6"/>`;
+  }).join("");
+}
+function camStop() {
+  clearInterval(CAM.timer); CAM.timer = null;
+  if (CAM.stream) CAM.stream.getTracks().forEach((t) => t.stop());
+  CAM.stream = null;
+  const im = $("#camServer"); im.removeAttribute("src"); im.classList.add("hidden");   // ends the server stream
+  $("#camVideo").srcObject = null;
+}
+async function openCamera() {
+  if (camOpen()) return;
+  $("#camDlg").classList.remove("hidden");
+  camReviewMode(false);
+  camMessage("");
+  camStatus("Starting the camera…", false);
+  $("#camShoot").disabled = true;
+  camGuide().catch(() => {});
+  await camStart(localStorage.getItem("sl_camera") || null);
+}
+function closeCamera() {
+  camStop();
+  $("#camDlg").classList.add("hidden");
+  CAM.blob = null;
+}
+function camFillSelect(list, chosen) {
+  $("#camSelect").innerHTML = list.map((c) => `<option value="${esc(c.value)}"${c.value === chosen ? " selected" : ""}>${esc(c.label)}</option>`).join("");
+  $("#camSelect").disabled = list.length < 2;
+}
+async function camStart(wanted) {
+  camStop();
+  camMessage("");
+  // 1) the window's camera
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("no camera API in this window");
+    const want = (id) => ({ audio: false, video: { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    const saved = wanted && wanted.startsWith("b:") ? wanted.slice(2) : null;
+    let stream = await navigator.mediaDevices.getUserMedia(want(saved)).catch((e) => {
+      if (saved) return navigator.mediaDevices.getUserMedia(want(null));       // that camera is gone: any camera
+      throw e;
+    });
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    let cur = stream.getVideoTracks()[0].getSettings().deviceId;
+    const pref = cams.find((d) => CAM_PREF.test(d.label));
+    if (!saved && pref && pref.deviceId !== cur) {                      // no choice yet -> the Logitech
+      stream.getTracks().forEach((t) => t.stop());
+      stream = await navigator.mediaDevices.getUserMedia(want(pref.deviceId));
+      cur = pref.deviceId;
+    }
+    CAM.mode = "browser"; CAM.stream = stream;
+    const v = $("#camVideo"); v.classList.remove("hidden"); v.srcObject = stream; await v.play().catch(() => {});
+    camFillSelect(cams.map((d, k) => ({ value: "b:" + d.deviceId, label: d.label || `Camera ${k + 1}` })), "b:" + cur);
+    const label = (cams.find((d) => d.deviceId === cur) || {}).label || "Camera";
+    camLiveReady(label);
+    return;
+  } catch (e) {
+    console.warn("window camera:", e);
+    CAM.browserError = e && e.name;
+  }
+  // 2) the station opens the camera itself
+  try {
+    camStatus("Looking for cameras…", false);
+    const l = await api("/api/camera/server/list");
+    if (!l.cameras.length) throw new Error("none");
+    const saved = wanted && wanted.startsWith("s:") ? +wanted.slice(2) : null;
+    const i = l.cameras.some((c) => c.index === saved) ? saved : l.preferred;
+    CAM.mode = "server"; CAM.server = i;
+    $("#camVideo").classList.add("hidden");
+    const im = $("#camServer"); im.classList.remove("hidden");
+    await new Promise((ok, bad) => { im.onload = ok; im.onerror = bad; im.src = `/api/camera/server/stream?i=${i}&t=${Date.now()}`; setTimeout(ok, 4000); });
+    camFillSelect(l.cameras.map((c) => ({ value: "s:" + c.index, label: c.name })), "s:" + i);
+    camLiveReady((l.cameras.find((c) => c.index === i) || {}).name || "Camera");
+  } catch (e) {
+    camStatus("No camera", false);
+    const denied = CAM.browserError === "NotAllowedError";
+    camMessage(`<div><b>The camera could not be opened</b>
+      ${denied ? "Camera access was refused. On the Mac: System Settings → Privacy &amp; Security → Camera → turn on <i>Second Look</i>, then try again."
+               : "Check that the Logitech camera is plugged in (USB) and not in use by another app (Photo Booth, Zoom…), then try again."}
+      <br><button class="btn" style="margin-top:14px" onclick="camStart(null)">Try again</button></div>`);
+  }
+}
+function camLiveReady(label) {
+  $("#camShoot").disabled = false;
+  camStatus(`${label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, "")} · looking for the sheet…`, false);
+  CAM.label = label;
+  clearInterval(CAM.timer);
+  CAM.timer = setInterval(camCheck, 1200);
+  setTimeout(camCheck, 500);
+}
+// the picture, as the 4:3 photo the model expects (centre of a wide camera picture) - what the frame shows
+function camFrame(w) {
+  const v = $("#camVideo"), vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw) return null;
+  let sw = vw, sh = vh;
+  if (vw / vh > 4 / 3) sw = vh * 4 / 3; else sh = vw * 3 / 4;
+  const c = document.createElement("canvas"); c.width = w; c.height = w * 3 / 4;
+  c.getContext("2d").drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+const toBlob = (c, q) => new Promise((ok) => c.toBlob(ok, "image/jpeg", q));
+async function camCheck() {
+  if (!camOpen() || CAM.busy || !$("#camShot").classList.contains("hidden")) return;
+  CAM.busy = true;
+  try {
+    let r;
+    if (CAM.mode === "browser") {
+      const c = camFrame(600); if (!c) return;
+      const fd = new FormData(); fd.append("frame", await toBlob(c, 0.8), "frame.jpg");
+      r = await fetch("/api/camera/check", { method: "POST", body: fd }).then((x) => x.json());
+    } else if (CAM.mode === "server") {
+      r = await api(`/api/camera/server/check?i=${CAM.server}`);
+    }
+    if (!r || !camOpen()) return;
+    const seen = r.found, k = 1800 / r.w;
+    const poly = $("#gSeen");
+    poly.classList.toggle("hidden", !seen);
+    if (seen) poly.setAttribute("points", r.box.map(([x, y]) => `${x * k},${y * k}`).join(" "));
+    camStatus(seen ? "Sheet in view ✓ — hold still and take the photo" : "Looking for the sheet… line it up with the frame", seen);
+  } catch (e) { /* a missed check is fine */ } finally { CAM.busy = false; }
+}
+function camReviewMode(on) {
+  $("#camLive").classList.toggle("hidden", on);
+  $("#camReview").classList.toggle("hidden", !on);
+  $("#camStage").classList.toggle("shot", on);
+  $("#camShot").classList.toggle("hidden", !on);
+  $("#camSelect").disabled = on || $("#camSelect").options.length < 2;
+  $("#camHint").textContent = on ? "Check the photo: the whole sheet sharp and readable, no glare."
+                                 : "Lay the sheet flat and line it up with the frame. Even light, no glare.";
+}
+async function camShoot() {
+  if ($("#camShoot").disabled) return;
+  let blob = null;
+  if (CAM.mode === "browser") { const c = camFrame(1800); if (c) blob = await toBlob(c, 0.92); }
+  else if (CAM.mode === "server") {
+    const r = await fetch(`/api/camera/server/snap?i=${CAM.server}`, { method: "POST" });
+    if (r.ok) blob = await r.blob();
+  }
+  if (!blob) return toast("The camera gave no picture — try again");
+  const fl = $("#camFlash"); fl.classList.remove("go"); void fl.offsetWidth; fl.classList.add("go");
+  CAM.blob = blob;
+  const im = $("#camShot"); if (im.src) URL.revokeObjectURL(im.src); im.src = URL.createObjectURL(blob);
+  camMessage("");
+  camReviewMode(true);
+  camStatus("Photo taken", true);
+}
+async function camUse() {
+  if (!CAM.blob) return;
+  const b = $("#camUse"); b.disabled = true; b.textContent = "Finding the 9 samples…";
+  try {
+    const t = new Date(), p = (n) => String(n).padStart(2, "0");
+    const fd = new FormData();
+    fd.append("file", CAM.blob, `camera_${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}_${p(t.getHours())}${p(t.getMinutes())}${p(t.getSeconds())}.jpg`);
+    fd.append("mode", "sheet");
+    const r = await fetch("/api/upload", { method: "POST", body: fd });
+    const res = await r.json().catch(() => ({}));
+    if (r.status === 401) return showWelcome();
+    if (!r.ok) {
+      camMessage(`<div><b>The sheet was not found in this photo</b>Place the whole sheet inside the frame, flat and evenly lit, and take it again.
+        <br><button class="btn" style="margin-top:14px" onclick="camRetake()">↺ Retake</button></div>`);
+      return;
+    }
+    closeCamera();
+    toast(`Photo saved — ${res.length} samples cut and analysed`);
+    current = null;
+    await refreshQueue();
+    if (res.length) openScan(res[0].scan_id);
+  } finally { b.disabled = false; b.textContent = "Use this photo →"; }
+}
+function camRetake() { camMessage(""); camReviewMode(false); camStatus(`${CAM.label || "Camera"} · looking for the sheet…`, false); }
+$("#camBtn").onclick = openCamera;
+$("#camClose").onclick = closeCamera;
+$("#camShoot").onclick = camShoot;
+$("#camRetake").onclick = camRetake;
+$("#camUse").onclick = camUse;
+$("#camSelect").onchange = (e) => { localStorage.setItem("sl_camera", e.target.value); camStart(e.target.value); };
+$("#camDlg").addEventListener("click", (e) => { if (e.target.id === "camDlg") closeCamera(); });
+document.addEventListener("keydown", (e) => {
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (camOpen()) {
+    if (e.key === "Escape") closeCamera();
+    else if (e.key === " " && !$("#camLive").classList.contains("hidden")) { e.preventDefault(); camShoot(); }
+    else if (e.key === "Enter" && !$("#camReview").classList.contains("hidden")) { e.preventDefault(); camUse(); }
+    e.stopImmediatePropagation();
+    return;
+  }
+  if ((e.key === "c" || e.key === "C") && !document.body.classList.contains("signed-out")
+      && $("#chooseDlg").classList.contains("hidden")) openCamera();
+}, true);
+
 /* ---------------- upload / drag-drop ---------------- */
 async function uploadFiles(files) {
   const fd = new FormData();

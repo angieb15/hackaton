@@ -211,6 +211,65 @@ def _if9_mask(canon, shape, ds):
     return m
 
 
+IF9_MIN_SCORE = 0.45      # real sheet photos score 0.65-0.9; a photo without the sheet (or cut wrongly) < 0.2
+
+
+def _if9_wide_search(g, T, MK):
+    """Coarse search for the sheet anywhere in the photo, at 70-135% of the usual size:
+    template matching of the printed-sheet part of the reference, then ECC from there.
+    Returns (score, warp reference->photo) or None."""
+    ys, xs = np.nonzero(MK)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    tpl = T[y0:y1, x0:x1]
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 200, 1e-6)
+    pad = g.shape[1] // 5                      # the sheet may reach the edge of the photo
+    gp = cv2.copyMakeBorder(g, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    cands = []
+    for sc in np.arange(0.70, 1.36, 0.05):
+        t = cv2.resize(tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+        r = cv2.matchTemplate(gp, t, cv2.TM_CCOEFF_NORMED)
+        _, v, _, (u, w) = cv2.minMaxLoc(r)
+        cands.append((v, sc, u - pad, w - pad))
+    best = None
+    for v, sc, u, w in sorted(cands, reverse=True)[:3]:
+        W0 = np.array([[sc, 0, u - sc * x0], [0, sc, w - sc * y0]], np.float32)
+        try:
+            cc, Wf = cv2.findTransformECC(T, g, W0, cv2.MOTION_AFFINE, crit, MK, 5)
+        except cv2.error:
+            continue
+        if best is None or cc > best[0]:
+            best = (cc, Wf)
+    return best
+
+
+def quick_find_if9(photo: np.ndarray):
+    """Fast check for the live camera view (~0.1 s): is a 9 IF sheet in the picture, and where?
+    Returns (score 0..1, outline: 4 corners of the sheet's printed area on the photo)."""
+    _, T, MK = _if9_ref()
+    H, W = photo.shape[:2]
+    ref = cv2.resize(photo, IF9_SIZE, interpolation=cv2.INTER_AREA) if (W, H) != IF9_SIZE else photo
+    g = _if9_prep(ref, 0.25)
+    T, MK = T[0.25], MK[0.25]
+    ys, xs = np.nonzero(MK)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    tpl = T[y0:y1, x0:x1]
+    pad = g.shape[1] // 5
+    gp = cv2.copyMakeBorder(g, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    best = (-1.0, 1.0, 0, 0)
+    for sc in np.arange(0.70, 1.36, 0.05):
+        t = cv2.resize(tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+        _, v, _, (u, w) = cv2.minMaxLoc(cv2.matchTemplate(gp, t, cv2.TM_CCOEFF_NORMED))
+        if v > best[0]:
+            best = (v, sc, u - pad, w - pad)
+    v, sc, u, w = best
+    canon = _if9_ref()[0].reshape(-1, 2)
+    (a, b), (c, d) = canon.min(0), canon.max(0)              # printed area of the reference sheet
+    box = np.array([[a, b], [c, b], [c, d], [a, d]], np.float32)
+    box = (box * 0.25 - (x0, y0)) * sc + (u, w)              # -> photo at 1/4 size
+    box = box / 0.25 * (W / IF9_SIZE[0], H / IF9_SIZE[1])
+    return float(v), box.round(1).tolist()
+
+
 def find_if9(photo: np.ndarray):
     """2x3 matrix: reference sheet -> photo (at reference size), and the match score (0..1)."""
     _, T, MK = _if9_ref()
@@ -230,8 +289,14 @@ def find_if9(photo: np.ndarray):
                 break
         if best and best[0] > 0.6:
             break
-    if best is None:
-        raise ValueError("9 IF sheet not found in the photo")
+    if best is None or best[0] < 0.6:
+        # The sheet is not where the training photos had it (a hand-held or webcam photo):
+        # look for it over the whole photo and at other sizes, then refine as above.
+        wide = _if9_wide_search(g, T[0.25], MK[0.25])
+        if wide is not None and (best is None or wide[0] > best[0]):
+            best = wide
+    if best is None or best[0] < IF9_MIN_SCORE:
+        raise ValueError("9 IF sheet not found in the photo - place the whole sheet inside the frame and try again")
     Wm = best[1].copy(); Wm[:, 2] *= 2
     try:
         cc, Wm = cv2.findTransformECC(T[0.5], _if9_prep(photo, 0.5), Wm, cv2.MOTION_AFFINE, crit(100), MK[0.5], 5)

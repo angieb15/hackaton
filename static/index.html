@@ -61,6 +61,10 @@
       Scans folder
     </button>
     <input type="hidden" id="inputMode" value="sheet"><!-- every scan is a sheet of 9 samples -->
+    <button class="btn ghost" id="camBtn" title="Take a photo of the sheet with the camera (C)">
+      <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>
+      Camera
+    </button>
     <label class="btn ghost" id="uploadBtn">
       <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>
       Upload scan
@@ -406,6 +410,39 @@
 </div>
 
 <!-- whole sheet: where each sample was cut from -->
+<!-- camera: film the sheet, take the photo, send it like an uploaded sheet -->
+<div class="overlay hidden" id="camDlg" aria-modal="true" role="dialog" aria-labelledby="camTitle">
+  <div class="dialog cam-dialog">
+    <button class="close" id="camClose" aria-label="Close">×</button>
+    <div class="cam-head">
+      <h2 id="camTitle">Photograph the sheet</h2>
+      <label class="cam-pick"><span>Camera</span><select id="camSelect"></select></label>
+    </div>
+    <div class="cam-stage" id="camStage">
+      <video id="camVideo" autoplay playsinline muted></video>
+      <img id="camServer" alt="" class="hidden">
+      <img id="camShot" alt="The photo" class="hidden">
+      <svg class="cam-guide" id="camGuide" viewBox="0 0 1800 1350" preserveAspectRatio="none" aria-hidden="true">
+        <path class="g-dim" id="gDim" fill-rule="evenodd"></path>
+        <rect class="g-frame" id="gFrame"></rect>
+        <g id="gSamples"></g>
+        <polygon class="g-seen hidden" id="gSeen"></polygon>
+      </svg>
+      <div class="cam-flash" id="camFlash"></div>
+      <div class="cam-status" id="camStatus"><i></i><span>Starting the camera…</span></div>
+      <div class="cam-msg hidden" id="camMsg"></div>
+    </div>
+    <p class="cam-hint" id="camHint">Lay the sheet flat and line it up with the frame. Even light, no glare.</p>
+    <div class="cam-actions" id="camLive">
+      <button class="btn primary cam-shoot" id="camShoot" disabled><span class="shutter"></span>Take photo <kbd>Space</kbd></button>
+    </div>
+    <div class="cam-actions hidden" id="camReview">
+      <button class="btn" id="camRetake">↺ Retake</button>
+      <button class="btn primary" id="camUse">Use this photo →</button>
+    </div>
+  </div>
+</div>
+
 <!-- sheet finished: short summary -->
 <div class="overlay hidden" id="sumDlg" aria-modal="true" role="dialog" aria-labelledby="sumTitle">
   <div class="dialog sum-dialog">

@@ -535,3 +535,36 @@ body:not(.signed-out) .welcome{display:none}
 .user-chip .link{color:#d9d2ff;font-size:12px;padding:0 0 0 4px;text-decoration:none}
 .user-chip .link:hover{color:#fff;text-decoration:underline}
 @media (prefers-reduced-motion:reduce){.w-card,.w-card.shake{animation:none}}
+
+/* ================= camera ================= */
+.cam-dialog{width:min(880px,100%);padding:22px 24px}
+.cam-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 30px 12px 0;flex-wrap:wrap}
+.cam-head h2{margin:0}
+.cam-pick{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
+.cam-pick select{font:inherit;border:1.5px solid var(--line-2);border-radius:10px;padding:6px 10px;background:var(--panel);color:var(--ink);max-width:300px}
+.cam-stage{position:relative;aspect-ratio:4/3;background:#0b0820;border-radius:14px;overflow:hidden}
+.cam-stage video,.cam-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cam-guide{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.g-dim{fill:rgba(10,6,30,.45)}
+.g-frame{fill:none;stroke:#fff;stroke-width:5;stroke-dasharray:28 18;opacity:.9;transition:stroke .3s}
+#gSamples rect{fill:none;stroke:rgba(255,255,255,.35);stroke-width:2}
+.cam-stage.seen .g-frame{stroke:#5fd39a;stroke-dasharray:none}
+.g-seen{fill:rgba(95,211,154,.12);stroke:#5fd39a;stroke-width:4;transition:all .4s}
+.cam-stage.shot .cam-guide{display:none}
+.cam-status{position:absolute;left:14px;top:14px;display:flex;align-items:center;gap:8px;background:rgba(10,6,30,.7);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px;backdrop-filter:blur(6px)}
+.cam-status i{width:9px;height:9px;border-radius:50%;background:#ffc457;box-shadow:0 0 0 0 rgba(255,196,87,.6);animation:cam-pulse 1.6s infinite}
+.cam-stage.seen .cam-status i{background:#5fd39a;animation:none}
+@keyframes cam-pulse{70%{box-shadow:0 0 0 8px rgba(255,196,87,0)}}
+.cam-msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:30px;color:#fff;font-size:15px;line-height:1.6;background:rgba(10,6,30,.82)}
+.cam-msg b{display:block;font-size:18px;margin-bottom:6px}
+.cam-flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+.cam-flash.go{animation:cam-flash .45s ease-out}
+@keyframes cam-flash{from{opacity:.9}to{opacity:0}}
+.cam-hint{margin:10px 2px 0;font-size:13px;color:var(--muted)}
+.cam-actions{display:flex;justify-content:center;gap:12px;margin-top:14px}
+.cam-shoot{padding:12px 26px;font-size:15px;border-radius:999px;gap:10px}
+.cam-shoot kbd{font:600 11px/1 inherit;border:1px solid currentColor;border-radius:4px;padding:2px 5px;opacity:.6}
+.shutter{width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.35)}
+.cam-shoot[disabled]{opacity:.5;cursor:default}
+#camBtn svg,#uploadBtn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8}
+@media (prefers-reduced-motion:reduce){.cam-status i,.cam-flash.go{animation:none}}

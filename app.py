@@ -30,12 +30,14 @@ import webbrowser
 from urllib.parse import quote
 
 import cv2
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
+import numpy as np
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import model as gelmodel
 from gel_analyzer import analyze, draw
-from sheet import LAYOUTS, draw_split, looks_like_if9, split_if9, split_sheet
+from sheet import LAYOUTS, draw_split, looks_like_if9, quick_find_if9, split_if9, split_sheet
+import camera
 from retrain import ModelManager
 from store import LABEL_TEXT, Store, now
 
@@ -316,7 +318,7 @@ def clean_name(filename: str) -> str:
 # file names that say nothing to a person: random codes, camera / phone / scanner defaults
 _MEANINGLESS = re.compile(
     r"^([0-9a-f]{8,}|[0-9a-f]{8}([_\-]?[0-9a-f]{4}){3}[_\-]?[0-9a-f]{12}|[\d_\-]+"
-    r"|(img|image|dsc|dscn|dcim|pxl|mvimg|photo|picture|pic|scan|scanned|screenshot|screen_shot|whatsapp_image|file|upload|blob)"
+    r"|(img|image|dsc|dscn|dcim|pxl|mvimg|photo|picture|pic|scan|scanned|screenshot|screen_shot|whatsapp_image|file|upload|blob|camera|webcam|capture|snapshot)"
     r"([_\-]?[\w\-]*\d[\w\-]*)?)$", re.I)
 
 
@@ -570,6 +572,74 @@ def sheet_preview(sheet_id):
     resp = send_file(out, mimetype="image/png")
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ---------------- camera (Logitech C920 or any other) ----------------
+# The page normally films with the window's own camera; /api/camera/server/* is the fallback that
+# opens the camera from Python when the window cannot.
+@app.get("/api/camera/guide")
+def camera_guide():
+    """Where the printed area of the sheet should sit in the 4:3 picture (sheet-photo coordinates)."""
+    from sheet import _if9_ref
+    c = _if9_ref()[0].reshape(-1, 2)
+    (a, b), (cc, d) = c.min(0), c.max(0)
+    return jsonify(w=camera.SHEET_SIZE[0], h=camera.SHEET_SIZE[1], box=[float(a), float(b), float(cc), float(d)],
+                   samples=[q.tolist() for q in _if9_ref()[0]])
+
+
+def _check(img):
+    score, box = quick_find_if9(img)
+    h, w = img.shape[:2]
+    return jsonify(score=round(score, 3), found=score >= 0.3, box=box, w=w, h=h)
+
+
+@app.post("/api/camera/check")
+def camera_check():
+    """Live hint while filming: is a sheet in view, and where (fast, ~0.2 s)."""
+    f = request.files.get("frame")
+    img = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR) if f else None
+    if img is None:
+        abort(400)
+    return _check(img)
+
+
+@app.get("/api/camera/server/list")
+def camera_server_list():
+    cams = camera.list_cameras()
+    return jsonify(cameras=cams, preferred=camera.preferred(cams))
+
+
+@app.get("/api/camera/server/stream")
+def camera_server_stream():
+    i = request.args.get("i", type=int, default=0)
+    try:
+        camera.get(i)
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 409
+    return Response(camera.mjpeg(i), mimetype="multipart/x-mixed-replace; boundary=frame",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/camera/server/check")
+def camera_server_check():
+    i = request.args.get("i", type=int, default=0)
+    try:
+        f = camera.get(i).frame
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 409
+    return _check(cv2.resize(camera.to_sheet(f), (600, 450), interpolation=cv2.INTER_AREA))
+
+
+@app.post("/api/camera/server/snap")
+def camera_server_snap():
+    """The photo: centre 4:3 of the camera picture at 1800 x 1350, as a JPEG (the page shows it, then uploads it)."""
+    i = request.args.get("i", type=int, default=0)
+    try:
+        f = camera.get(i).frame
+    except RuntimeError as e:
+        return jsonify(error=str(e)), 409
+    return Response(camera.jpeg(camera.to_sheet(f), quality=92), mimetype="image/jpeg",
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/sheet/<sheet_id>/resplit")
