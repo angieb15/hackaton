@@ -1175,6 +1175,25 @@ def export():
     return resp
 
 
+def write_report_xlsx(path, exported_by=None):
+    """The same report as an Excel file in the app's colours, with the logo on top."""
+    from report_xlsx import write_xlsx
+    write_xlsx(path, report_rows(), REPORT_COLUMNS, logo=os.path.join(app.static_folder, "report_logo.png"),
+               exported_by=exported_by, stats=stats().get_json())
+
+
+@app.get("/api/export.xlsx")
+def export_xlsx():
+    tmp = os.path.join(STORAGE, "_report.xlsx")
+    u = current_user()
+    write_report_xlsx(tmp, u and u["name"])
+    resp = send_file(tmp, as_attachment=True,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     download_name=f"second_look_report_{time.strftime('%Y%m%d_%H%M')}.xlsx")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.get("/api/export-full.csv")
 def export_full():
     return send_file(store.path, as_attachment=True,

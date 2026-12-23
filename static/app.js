@@ -882,7 +882,7 @@ const desktop = () => window.pywebview && window.pywebview.api;
   $(sel).addEventListener("click", async (e) => {
     if (!desktop()) return;                     // in a browser: normal download
     e.preventDefault();
-    const r = await window.pywebview.api.export_csv(kind);
+    const r = await window.pywebview.api.export_csv(kind, $("#userName").textContent || null);
     if (r && r.ok) toast(`File saved: ${r.path}`);
   }));
 $("#inboxBtn").onclick = async () => {
