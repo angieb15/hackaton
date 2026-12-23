@@ -30,3 +30,4 @@ training/ife_photos/out/
 # training runs of the networks
 runs/
 .pytest_cache/
+assets/icon.ico
