@@ -16,19 +16,19 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.page import PageMargins
 
-# the app's palette (static/app.css)
-BAR = "2B1A8A"          # header bar
-BRAND = "3A22B8"
-BRAND_SOFT = "EFECFA"
-INK = "141A2E"
-INK_2 = "4A5470"
-MUTED = "7C869F"
-LINE = "E3E7F0"
-ZEBRA = "F7F8FC"
+# the app's palette (static/app.css), the colours of the logo
+BAR = "132343"          # navy: the header band, so the blue logo stands out
+BRAND = "3450D7"
+BRAND_SOFT = "E9EDFC"
+INK = "132343"
+INK_2 = "435178"
+MUTED = "5F6B8A"
+LINE = "E2E7F6"
+ZEBRA = "F6F8FE"
 OK, OK_SOFT = "14804A", "E5F5EC"
 BAD, BAD_SOFT = "C2342B", "FDECEA"
 WARN, WARN_SOFT = "B26A00", "FFF4E0"
-CORAL = "ED7173"        # the logo's accent
+CORAL = "FF696D"        # the logo's accent
 
 FONT = "Calibri"
 WIDTHS = {"Test set": 14, "Sample": 9, "Date & time": 19, "Interpreter": 18, "Lab worker result": 30,
@@ -75,13 +75,13 @@ def write_xlsx(path, rows, columns, logo=None, exported_by=None, stats=None):
     ws["C1"].font = _font(24, True, "FFFFFF")
     ws["C1"].alignment = Alignment(vertical="bottom")
     ws["C2"] = "Immunofixation (IFE) report"
-    ws["C2"].font = _font(12, False, "D9D4F7")
+    ws["C2"].font = _font(12, False, "C9D2F5")
     ws["C2"].alignment = Alignment(vertical="top")
     when = time.strftime("%d/%m/%Y %H:%M")
     ws[f"{last}1"] = f"Exported {when}"
     ws[f"{last}2"] = f"by {exported_by}" if exported_by else ""
     for ref in (f"{last}1", f"{last}2"):
-        ws[ref].font = _font(10, False, "D9D4F7")
+        ws[ref].font = _font(10, False, "C9D2F5")
         ws[ref].alignment = Alignment(horizontal="right", vertical="bottom" if ref.endswith("1") else "top")
     # thin coral line under the band (the logo's accent)
     for c in range(1, n + 1):
