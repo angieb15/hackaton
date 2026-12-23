@@ -1,0 +1,38 @@
+# Builds the Windows app on GitHub's own Windows machine.
+# Download: GitHub -> Actions -> "Build Windows app" -> the latest run -> Artifacts -> Second-Look-Windows
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        shell: cmd
+        run: build_windows.bat
+
+      - name: Check the station starts (without the window)
+        shell: cmd
+        run: |
+          call venv\Scripts\activate.bat
+          python -c "import app; c = app.app.test_client(); r = c.get('/'); print('page', r.status_code); assert r.status_code in (200, 302)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Second-Look-Windows
+          path: dist/Second Look/
+          retention-days: 30

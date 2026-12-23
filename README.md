@@ -12,6 +12,19 @@ bash build_mac.sh
   `inbox/` – לשם המכשיר שומר סריקות, `storage/records.csv` – כל התוצאות.
 - כפתור **"תיקיית סריקות"** פותח את תיקיית ה-inbox ב-Finder. **Export report** פותח חלון שמירה רגיל וגם שומר קובץ אקסל מעוצב.
 
+## אפליקציית Windows
+**בלי מחשב Windows:** GitHub בונה אותה לבד בכל עדכון של main.
+להורדה: לשונית **Actions** ← **Build Windows app** ← הריצה האחרונה (עם ✓ ירוק) ← למטה ב-**Artifacts**: `Second-Look-Windows`.
+פותחים את ה-zip ומריצים `Second Look.exe` (משאירים את כל התיקייה ביחד).
+
+**או על מחשב Windows** (עם Python 3.12 מ-python.org, כולל הסימון "Add python.exe to PATH"):
+```bat
+build_windows.bat
+```
+התוצאה: `dist\Second Look\Second Look.exe`.
+- **פתיחה ראשונה**: Windows מציג "Windows protected your PC" ← **More info** ← **Run anyway** (האפליקציה לא חתומה).
+- **הנתונים** נשמרים ב-`Documents\Second Look\`. הממשק משתמש ב-Edge WebView2, שכבר מותקן ב-Windows 10/11.
+
 להרצה בלי לבנות אפליקציה (לפיתוח):
 ```bash
 pip install -r requirements-desktop.txt
