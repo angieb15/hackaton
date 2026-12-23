@@ -146,8 +146,8 @@ async function refreshQueue() {
     $("#statEngine").textContent = q.model ? `model ${q.model_version}` : "rules";
     $("#tabDot").classList.toggle("hidden", !q.candidate_waiting);
     if (!current) {
-      const next = queue[0];
-      next ? openScan(next.scan_id) : show("stateEmpty");      // new scan opens by itself
+      const next = q.confirm_first || (queue[0] && queue[0].scan_id);   // a sample waiting for confirmation comes first
+      next ? openScan(next) : show("stateEmpty");      // new scan opens by itself
     } else if (fresh.length && refreshQueue.ready) {
       toast(`New scan received: ${sampleName(fresh[0])}`);
     }
@@ -201,6 +201,12 @@ async function refreshStats() {
 /* ---------------- open a scan ---------------- */
 async function openScan(id) {
   const s = await api(`/api/scan/${id}`);
+  if (s.confirm_first && s.confirm_first !== id) {   // no new sample before the computer's last answer is judged
+    toast("First confirm the computer's answer for this sample");
+    if (current && current.scan_id === s.confirm_first && !$("#stateCompare").classList.contains("hidden")) return askConfirm();
+    await openScan(s.confirm_first);
+    return askConfirm();
+  }
   current = s;
   setReveal(null);                                  // no band marks from the previous scan
   $("#sheetLine").textContent = sheetLine(s);
@@ -678,7 +684,7 @@ function showResult(s) {
   sel.value = !s.final_label ? humanFinal(s) : s.final_label === "biclonal" && s.final_antibodies
     ? (named.find(([k]) => sameList(k, s.final_antibodies)) || ["biclonal"])[0] : s.final_label;
   $("#notes").value = s.notes || "";
-  verdictSel = s.verdict || (s.auto_match === "yes" ? "correct" : null);
+  verdictSel = s.verdict || null;                    // the reader judges the computer's answer - never pre-chosen
   markVerdict();
   $("#saveVerdict").textContent = st === "done" ? "Save changes" : "Save and go to next scan";
 
@@ -781,6 +787,12 @@ let verdictSel = null;
 function markVerdict() {
   $$(".pill").forEach((p) => p.classList.toggle("sel", p.dataset.verdict === verdictSel));
   $("#saveVerdict").disabled = !verdictSel;
+  $("#mustConfirm").classList.toggle("hidden", !!verdictSel);
+}
+function askConfirm() {                  // show where the answer is missing
+  const c = $("#verdictCard");
+  c.scrollIntoView({ behavior: "smooth", block: "center" });
+  c.classList.remove("ask"); void c.offsetWidth; c.classList.add("ask");
 }
 $$(".pill").forEach((p) => p.onclick = () => {
   verdictSel = p.dataset.verdict;
@@ -882,7 +894,7 @@ const desktop = () => window.pywebview && window.pywebview.api;
   $(sel).addEventListener("click", async (e) => {
     if (!desktop()) return;                     // in a browser: normal download
     e.preventDefault();
-    const r = await window.pywebview.api.export_csv(kind);
+    const r = await window.pywebview.api.export_csv(kind, $("#userName").textContent || null);
     if (r && r.ok) toast(`File saved: ${r.path}`);
   }));
 $("#inboxBtn").onclick = async () => {
@@ -981,7 +993,9 @@ async function takePhoto() {
   cam.busy = true;
   $("#camShoot").disabled = $("#camSel").disabled = $("#camClose").disabled = true;
   c.width = v.videoWidth; c.height = v.videoHeight;                  // the full picture of the camera, not the one on screen
-  c.getContext("2d").drawImage(v, 0, 0);
+  const g = c.getContext("2d");
+  g.translate(c.width, c.height); g.rotate(Math.PI);                 // turned by 180° like the live picture (.cam-view video)
+  g.drawImage(v, 0, 0);
   c.classList.remove("hidden");
   camFail(""); camSay("Finding the gels, cutting and analysing…");
   let res = null, error = "";

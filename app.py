@@ -629,14 +629,25 @@ def queue():
         p["sheet_size"] = size.get(r.get("sheet_id"), 0)
         pending.append(p)
     return jsonify(pending=pending, total=len(rows), model=bool(models.model),
-                   model_version=models.active,
+                   model_version=models.active, confirm_first=(to_confirm() or {}).get("scan_id", ""),
                    candidate_waiting=bool(models.pending_candidate()))
+
+
+def to_confirm(scan_id=""):
+    """The sample this reader has read but whose computer answer they have not judged yet (or None).
+    Until it is judged, no other sample can be read."""
+    u = current_user()
+    return next((r for r in store.all() if u and r["status"] == "answered" and r["operator"] == u["name"]
+                 and r["scan_id"] != scan_id), None)
 
 
 @app.get("/api/scan/<scan_id>")
 def get_scan(scan_id):
     r = store.get(scan_id)
-    return jsonify(public(r)) if r else abort(404)
+    if not r:
+        abort(404)
+    first = to_confirm(scan_id) if r["status"] == "pending" else None
+    return jsonify({**public(r), **({"confirm_first": first["scan_id"]} if first else {})})
 
 
 @app.post("/api/upload")
@@ -910,6 +921,10 @@ def human(scan_id):
         abort(404)
     if r["status"] != "pending":
         return jsonify(public(r))                       # answer is final once given
+    first = to_confirm(scan_id)
+    if first:
+        return jsonify(error=f"First confirm the computer's answer for {first['sample_id']}.",
+                       confirm_first=first["scan_id"]), 409
     d = request.get_json(force=True)
     name = _need_name(d)
     a = parse_answer(d)
@@ -1028,7 +1043,7 @@ def delete_all():
     for folder in (IMAGES, ANNOT, ORIG, SHEETS, CROPS, EVIDENCE, NOT_READ):
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder, exist_ok=True)
-    for fn in ("_report.csv",):
+    for fn in ("_report.csv", "_report.xlsx"):
         try:
             os.remove(os.path.join(STORAGE, fn))
         except OSError:
@@ -1171,6 +1186,25 @@ def export():
     write_report(tmp)
     resp = send_file(tmp, as_attachment=True, mimetype="text/csv",
                      download_name=f"second_look_report_{time.strftime('%Y%m%d_%H%M')}.csv")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def write_report_xlsx(path, exported_by=None):
+    """The same report as an Excel file in the app's colours, with the logo on top."""
+    from report_xlsx import write_xlsx
+    write_xlsx(path, report_rows(), REPORT_COLUMNS, logo=os.path.join(app.static_folder, "report_logo.png"),
+               exported_by=exported_by, stats=stats().get_json())
+
+
+@app.get("/api/export.xlsx")
+def export_xlsx():
+    tmp = os.path.join(STORAGE, "_report.xlsx")
+    u = current_user()
+    write_report_xlsx(tmp, u and u["name"])
+    resp = send_file(tmp, as_attachment=True,
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                     download_name=f"second_look_report_{time.strftime('%Y%m%d_%H%M')}.xlsx")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

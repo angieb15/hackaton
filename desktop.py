@@ -52,11 +52,13 @@ class Api:
     def __init__(self):
         self.window = None
 
-    def export_csv(self, kind="report"):
+    def export_csv(self, kind="report", who=None):
+        """Save the report (Excel, in the app's colours) or the full data (CSV) where the user picks."""
         full = kind == "full"
-        name = f"second_look_{'full_data' if full else 'report'}_{time.strftime('%Y%m%d_%H%M')}.csv"
-        path = self.window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name,
-                                              file_types=("CSV (*.csv)",))
+        stamp = time.strftime('%Y%m%d_%H%M')
+        name = f"second_look_full_data_{stamp}.csv" if full else f"second_look_report_{stamp}.xlsx"
+        types = ("CSV (*.csv)",) if full else ("Excel (*.xlsx)",)
+        path = self.window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name, file_types=types)
         if not path:
             return {"ok": False, "cancelled": True}
         if isinstance(path, (list, tuple)):
@@ -64,7 +66,10 @@ class Api:
         if full:
             shutil.copyfile(station.store.path, path)
         else:
-            station.write_report(path)
+            if not path.lower().endswith(".xlsx"):
+                path += ".xlsx"
+            with station.app.app_context():
+                station.write_report_xlsx(path, who)
         return {"ok": True, "path": path}
 
 

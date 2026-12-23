@@ -7,8 +7,8 @@ How they were built and tested: training/lanenet/README.md.
 
 A sample is read as 8 separate yes/no questions (IgG/IgA/IgM with κ or λ, free κ, free λ), so
 several antibodies in one sample are all named. Confidence: 0 = a coin flip on at least one of the
-questions, 1 = certain. Below 0.5 the station answers "Unclear" and the reader decides
-(cross-validation: right 97.7-100% of the time above 0.5, down to 53% below 0.2).
+questions, 1 = certain. Below 0.5 the station answers "Unclear" and the reader decides. In scores: a band
+is reported from 0.70 ("positive_from" in models/ife/config.json) and denied only up to 0.25.
 """
 from __future__ import annotations
 
@@ -28,14 +28,14 @@ from ife.labels import N_INTACT, PATTERNS
 from ife.locator import Locator
 from ife.model import build
 from ife.paths import LOCK, WEIGHTS
-from ife.predict import Classifier, confidence, device
+from ife.predict import POSITIVE_FROM, Classifier, confidence, device, sureness
 from store import LABEL_TEXT, ab_text, canonical, join_abs
 
 SHIPPED = "lanenet-1"                    # name of the model that comes with the app
 HEADER = 24                              # white strip with the lane letters, above each sample of a 9 IF sheet
 TILE_W, TILE_H = geo.CELL_W, geo.CELL_H + HEADER
 MARK = (109, 105, 255)                   # BGR, coral of the logo: the model's marks (--mark in static/app.css)
-CUT = 0.5                                # a pattern is reported from this score
+CUT = 0.5                                # the side a score is on; whether it is sure enough to answer: ife.predict.sureness
 CFG = json.loads((WEIGHTS / "config.json").read_text())
 N_BASE = sum(CFG["oof"][k]["n"] for k in ("gels", "strips"))          # samples the shipped model learned from
 
@@ -281,8 +281,9 @@ class GelModel:
     def _reasons(r, p, on):
         out = []
         if r.why_unsure == "low confidence":
-            k = int(np.abs(p - CUT).argmin())
-            out.append(f"Not sure enough to answer: {NAMES[k]} scores {p[k]:.2f}, too close to the cut-off of {CUT:.2f}.")
+            k = int(sureness(p).argmin())
+            out.append(f"Not sure enough to answer: {NAMES[k]} scores {p[k]:.2f}. "
+                       f"A band is reported from {POSITIVE_FROM:.2f} and ruled out only up to {CUT * (1 - CFG['refer_below']):.2f}.")
         elif r.why_unsure:
             out.append("The printed marks of the sheet were not found precisely, so the lanes may be misplaced.")
         for k in on:

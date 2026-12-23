@@ -1,6 +1,7 @@
 {
  "source": "both_v2",
  "refer_below": 0.5,
+ "positive_from": 0.7,
  "max_residual_px": 6.0,
  "min_marks": 12,
  "oof": {

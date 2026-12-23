@@ -156,6 +156,9 @@ one source and testing on the other.
 Doubling the training time brought no clear gain. Raising the decision cut-off from 0.5 to 0.6 would add 0.8 points of
 accuracy on strips but miss three times as many abnormal samples, so it stays at 0.5.
 
+The referral numbers below were measured when a band needed a score of 0.75. Since 2026-12-23 the station reports a band
+from 0.70 (`positive_from` in `models/ife/config.json`); ruling one out still needs 0.25 or less.
+
 ## Results
 
 ### Locked test

@@ -18,6 +18,7 @@ from .model import build
 from .paths import WEIGHTS
 
 FINAL = WEIGHTS                      # ensemble members + config.json
+POSITIVE_FROM = json.loads((WEIGHTS / "config.json").read_text()).get("positive_from", .75)   # "a band is there" from this score
 NOT_IFE = "does not look like an IFE sample"
 
 
@@ -55,11 +56,21 @@ class Classifier:
         return torch.cat(P, 1).numpy(), (torch.cat(R).numpy() if R else None)
 
 
+def sureness(p, positive_from=POSITIVE_FROM):
+    """How sure each score is: 0 = a coin flip, 0.5 = just enough to answer, 1 = certain.
+
+    The two sides are not alike: "there is a band" is said from `positive_from` (0.70), "there is none" only
+    up to 0.25, because a band that is wrongly denied is the dangerous mistake."""
+    p = np.asarray(p, dtype=float)
+    yes = np.where(p < positive_from, (p - .5) / (positive_from - .5) / 2, .5 + (p - positive_from) / (1 - positive_from) / 2)
+    return np.where(p >= .5, yes, (.5 - p) * 2)
+
+
 def confidence(member_probs):
-    """0 = a coin flip on at least one pattern, 1 = certain.
+    """The least sure of the 8 patterns decides for the sample.
 
     Uses the averaged probability: members that disagree pull it towards 0.5."""
-    return (np.abs(member_probs.mean(0) - .5) * 2).min(axis=1)
+    return sureness(member_probs.mean(0)).min(axis=1)
 
 
 class Reader:

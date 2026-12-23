@@ -184,7 +184,11 @@ code{background:var(--brand-soft);padding:1px 6px;border-radius:6px;color:var(--
 .verdict-row label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--ink-2)}
 .verdict-row .grow{flex:1;min-width:200px}
 .verdict-row select,.verdict-row input{border:1px solid var(--line-2);border-radius:10px;padding:8px 10px;background:#fff;min-width:220px}
-.verdict-actions{display:flex;justify-content:flex-end;margin-top:16px}
+.verdict-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap}
+.verdict-actions .must{margin-inline-end:auto;font-size:14px;font-weight:600;color:#8a5200}
+.verdict.ask{animation:ask 1.4s ease-out}
+@keyframes ask{0%,60%{box-shadow:0 0 0 4px rgba(242,163,36,.55)}100%{box-shadow:0 0 0 4px rgba(242,163,36,0)}}
+@media (prefers-reduced-motion:reduce){.verdict.ask{animation-timing-function:step-end}}
 
 /* ---------- history ---------- */
 #view-history{padding:22px 28px;overflow:auto}
@@ -594,6 +598,7 @@ body:not(.signed-out) .welcome{display:none}
 .cam-dialog p{margin:0}
 .cam-view{position:relative;aspect-ratio:16/9;max-height:62vh;background:#0b1429;border-radius:12px;overflow:hidden}
 .cam-view video,.cam-view canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.cam-view video{transform:rotate(180deg)}   /* the camera sits upside down in the station; takePhoto() turns the photo the same way */
 .cam-msg{position:absolute;inset:auto 0 0;padding:12px 16px;background:rgba(12,22,46,.78);color:#fff;font-weight:600;text-align:center}
 .cam-err{background:var(--bad-soft);color:var(--bad);border-radius:10px;padding:10px 14px;font-weight:600}
 .cam-foot{display:flex;gap:14px;align-items:end;flex-wrap:wrap}

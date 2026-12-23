@@ -73,6 +73,12 @@ def read(web, scan_id, abs_):
     return r.get_json()
 
 
+def confirm(web, scan_id, verdict="correct"):
+    """The reader judges the computer's answer - required before another sample can be read."""
+    r = web.post(f"/api/scan/{scan_id}/verdict", json=dict(verdict=verdict))
+    assert r.status_code == 200 and r.get_json()["status"] == "done"
+
+
 # ------------------------------------------------------------------ logic
 def test_antibody_lists_survive_the_file():
     a = [("-", "L"), ("G", "K"), ("M", "-")]
@@ -95,6 +101,21 @@ def test_only_answers_the_model_can_express_are_learned():
     assert f(final_label="biclonal", final_antibodies="G-K;--L") == [("G", "K"), ("-", "L")]
     assert f(final_label="biclonal", final_antibodies="") is None and f(final_label="G-none") is None and f(final_label="review") is None
     assert f(final_label="biclonal", final_antibodies="G-K;M--") is None
+
+
+def test_a_band_is_reported_from_070_but_ruled_out_only_up_to_025():
+    """The two sides are not alike: wrongly denying a band is the dangerous mistake."""
+    def answer(score):
+        members = np.full((5, 1, 8), .02); members[..., 0] = score          # IgG κ gets this score, the rest are clearly absent
+        p = members.mean(0)[0]
+        gm = object.__new__(engine.GelModel); gm.refer_below = engine.CFG["refer_below"]
+        return gm._reading(members[:, 0], p, np.full(8, 200.), float(engine.confidence(members)[0]), "gel", True, True)
+    for score, label in ((.95, "G-K"), (.72, "G-K"), (.68, "review"), (.50, "review"), (.28, "review"), (.24, "negative")):
+        r = answer(score)
+        assert r.label == label and (r.confidence >= .5) == (label != "review"), score
+        assert ("from 0.70 and ruled out only up to 0.25" in " ".join(r.reasons)) == (label == "review")
+    shown = [answer(s).confidence for s in (.5, .6, .69, .71, .8, .99)]
+    assert shown == sorted(shown)                                            # a higher score never looks less sure
 
 
 def test_registry_of_the_previous_engine_is_carried_over():
@@ -274,6 +295,48 @@ def test_correcting_partly_right_and_final_choice(web):
     assert bad.status_code == 400 or {a, b} == {("M", "K"), ("M", "L")}
     s = web.post(f"/api/scan/{r['scan_id']}/edit-human", json=dict(v="pos", antibodies=[dict(h=x[0], l=x[1]) for x in (b, a)])).get_json()
     assert s["auto_match"] == "yes" and s["human_edited"] == "yes" and [tuple(x) for x in s["antibodies"]] == [b, a]
+    confirm(web, r["scan_id"])
+
+
+@photos
+def test_the_computers_answer_must_be_confirmed_before_the_next_sample(web):
+    path, truth = gel(skip=4)
+    rows = upload(web, path.read_bytes(), "confirm.jpg")
+    one, two = (r["scan_id"] for r in rows[:2])
+    body = dict(v="neg", antibodies=[], seconds=3)
+    assert "confirm_first" not in web.get(f"/api/scan/{two}").get_json()
+    read(web, one, canonical(truth[1]))
+    r = web.post(f"/api/scan/{two}/human", json=body)                     # also when the page is bypassed
+    assert r.status_code == 409 and r.get_json()["confirm_first"] == one and "confirm" in r.get_json()["error"]
+    assert station.store.get(two)["status"] == "pending"
+    d = web.get(f"/api/scan/{two}").get_json()
+    assert d["confirm_first"] == one and not any(k.startswith("ai_") for k in d)                      # still blind
+    assert web.get("/api/queue").get_json()["confirm_first"] == one
+    assert web.post(f"/api/scan/{one}/verdict", json={}).status_code == 400                           # no empty confirmation
+    confirm(web, one, "incorrect")
+    assert web.get("/api/queue").get_json()["confirm_first"] == ""
+    read(web, two, canonical(truth[2]))
+    confirm(web, two)
+
+
+@photos
+def test_the_report_is_an_excel_file_like_the_labs_document(web):
+    openpyxl = pytest.importorskip("openpyxl")
+    path, truth = gel(skip=5)
+    rows = upload(web, path.read_bytes(), "excel.jpg")
+    read(web, rows[0]["scan_id"], canonical(truth[1]))
+    assert web.post(f"/api/scan/{rows[0]['scan_id']}/verdict", json=dict(verdict="correct", notes="=1+1")).status_code == 200
+    r = web.get("/api/export.xlsx")
+    assert r.status_code == 200 and "spreadsheetml" in r.mimetype and ".xlsx" in r.headers["Content-Disposition"]
+    ws = openpyxl.load_workbook(io.BytesIO(r.data)).active
+    assert ws["C1"].value == "Second Look" and ws["J1"].value.startswith("Exported ") and ws["J2"].value == "by Test Reader"
+    assert [ws.cell(6, c).value for c in (2, 4, 6, 8)] == ["Samples", "Read", "Reader ↔ computer agreement", "Computer correct"]
+    assert [c.value for c in ws[9]][1:] == station.REPORT_COLUMNS and len(ws._images) == 1
+    table = {(x[1], x[2]): x[1:] for x in ws.iter_rows(min_row=10, values_only=True) if x[2]}
+    done, unread = table[("excel", "1/9")], table[("excel", "2/9")]
+    assert done[6] == "✓ Correct" and done[7] == station.store.get(rows[0]["scan_id"])["final_result"] and done[8] == "=1+1"
+    assert unread[4:6] == ("Not read yet", "Hidden until read") and unread[6] in ("", None)            # blinding holds in the file
+    assert ws["J10"].data_type != "f" and all(c.data_type != "f" for row in ws.iter_rows() for c in row)
 
 
 @photos
@@ -322,6 +385,7 @@ def test_joined_pictures_of_single_samples_are_cut_where_the_networks_expect_the
     done = upload(web, page, "joined.jpg")
     for r in done:
         read(web, r["scan_id"], [("G", "K")])
+        confirm(web, r["scan_id"], "inconclusive")
     assert marked(web, done[0]["sheet_id"]) > 100 and len(done) == 9
     single = upload(web, X[pick[0][0]][..., ::-1], "one sample.png")
     assert len(single) == 1
